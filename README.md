@@ -1,5 +1,7 @@
 # Playbook — fantasy football league platform
 
+[![tests](https://github.com/anvithdommata/playbook/actions/workflows/ci.yml/badge.svg)](https://github.com/anvithdommata/playbook/actions/workflows/ci.yml)
+
 A mobile-first fantasy football website with its own league engine, an AI assistant that can analyse
 *and* make roster moves (only after you confirm), and live NFL data — built as a full-stack system
 with a Node API, SQLite, and a vanilla-JS front end.

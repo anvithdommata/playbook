@@ -1,0 +1,35 @@
+# Runs the non-browser test suites on every push and pull request.
+# No secrets are used: assistant tests use fake models, and no provider is contacted.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: prototype
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: prototype/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm run check:api
+      - run: npm run check:engine
+      - run: npm run check:workspace
+      - run: npm run check:identity
+      - run: npm run check:backup
+      - run: npm run check:assistant
+      - run: npm run check:ui
