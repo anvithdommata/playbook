@@ -1,0 +1,30 @@
+import {startHeartbeatTransport} from './backend/live-status.mjs';
+import {emailDeliveryFromEnv} from './backend/email-delivery.mjs';
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import {openDatabase} from './backend/db.mjs';
+import {createApi} from './backend/api.mjs';
+try{process.loadEnvFile(fileURLToPath(new URL('./.env.local',import.meta.url)));}catch(error){if(error.code!=='ENOENT')throw error;}
+const root=path.resolve(fileURLToPath(new URL('./dist/',import.meta.url))),port=Number(process.env.PORT||4173),host=process.env.HOST||'127.0.0.1';
+const origin=process.env.PUBLIC_ORIGIN||`http://127.0.0.1:${port}`;
+if(process.env.NODE_ENV==='production'&&(!process.env.PUBLIC_ORIGIN?.startsWith('https://')))throw new Error('Production requires an HTTPS PUBLIC_ORIGIN');
+const api=createApi(openDatabase(),{origin,secure:origin.startsWith('https://'),sendMail:emailDeliveryFromEnv()});
+// Single-instance durable deadlines are replayed after restart from SQLite.
+const worker=setInterval(()=>{try{api.tick();}catch(e){console.error('League worker failed:',e.code||e.name);}},1000);worker.unref();
+const stopHeartbeat=startHeartbeatTransport({url:process.env.FALLBACK_COORDINATOR_URL,token:process.env.FALLBACK_INGEST_TOKEN});
+const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.json':'application/json'};
+const server=http.createServer(async(req,res)=>{
+ res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','same-origin');res.setHeader('X-Frame-Options','SAMEORIGIN');res.setHeader('Content-Security-Policy',"frame-ancestors 'self'");
+ const url=new URL(req.url,origin);
+ if(url.pathname.startsWith('/api/'))return api(req,res,url);
+ if(!['GET','HEAD'].includes(req.method)){res.writeHead(405).end();return}
+ try{const pathname=decodeURIComponent(url.pathname),file=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
+ if(!file.startsWith(root+path.sep)){res.writeHead(403).end();return}
+ const content=await readFile(file);res.writeHead(200,{'Content-Type':types[path.extname(file)]||'application/octet-stream','Cache-Control':'no-cache'});res.end(req.method==='HEAD'?undefined:content);
+ }catch{res.writeHead(404).end('Not found')}
+});
+server.requestTimeout=15000;server.headersTimeout=10000;server.listen(port,host,()=>console.log(`Local: http://${host}:${port}`));
+
+server.on('close',()=>{clearInterval(worker);stopHeartbeat()});

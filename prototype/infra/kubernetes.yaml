@@ -1,0 +1,65 @@
+# Single-instance local/staging scaffold. NOT a horizontally scalable deployment.
+# Set a real HTTPS PUBLIC_ORIGIN and image before applying. No deployment performed.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: playbook-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: playbook
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: playbook}
+  template:
+    metadata:
+      labels: {app: playbook}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: web
+          image: playbook:local
+          ports: [{containerPort: 4173}]
+          env:
+            - {name: NODE_ENV, value: production}
+            - {name: PUBLIC_ORIGIN, value: "https://playbook.example.invalid"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /app/data}
+          readinessProbe:
+            httpGet: {path: /api/health, port: 4173}
+            initialDelaySeconds: 3
+          livenessProbe:
+            httpGet: {path: /api/health, port: 4173}
+            initialDelaySeconds: 15
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: playbook-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: playbook
+spec:
+  type: ClusterIP
+  selector: {app: playbook}
+  ports: [{port: 80, targetPort: 4173}]

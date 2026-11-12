@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import {createSample,mutateSample,samplePage} from './dist/sample-workspace.js';
+const ps=[['q','QB'],['r','RB'],['r2','RB'],['w','WR'],['w2','WR'],['t','TE'],['f','WR'],['b','WR'],['x','QB'],['y','RB'],['z','TE'],['n','WR'],['free','WR']].map(([id,pos])=>({id,pos,name:id,projection:1}));
+const ids=ps.slice(0,7).map(p=>p.id),s=createSample(ps,[...ids,'b'],ids);s.weeks={1:[...ids]};
+mutateSample(s,'swap',{slot:3},ps);assert.equal(s.lineup[3],'b');assert.equal(s.weeks[1][3],'w');
+assert.throws(()=>mutateSample(s,'lineup',Object.fromEntries(ids.map((_,i)=>['slot'+i,'q'])),ps));
+assert.throws(()=>mutateSample(s,'drop',{player:'w'},ps));
+mutateSample(s,'claim',{player:'free',bid:'5'},ps);assert.throws(()=>mutateSample(s,'claim',{player:'free',bid:'5'},ps));mutateSample(s,'resolve',{},ps);assert.equal(s.budget,95);assert(s.roster.includes('free'));
+mutateSample(s,'chat',{body:'<script>attack</script>'},ps);assert(!samplePage('leagues',s,ps,1).includes('<script>'));
+mutateSample(s,'pause',{},ps);assert.throws(()=>mutateSample(s,'pick',{player:'q'},ps));mutateSample(s,'pause',{},ps);mutateSample(s,'queue',{player:'q'},ps);mutateSample(s,'pick',{player:'q'},ps);assert.equal(s.queue.length,0);mutateSample(s,'undo-pick',{},ps);assert.equal(s.picks.length,0);
+for(const route of ['team','transactions','leagues','draft','commish','lab'])assert(samplePage(route,s,ps,7).includes('class="sample-workspace'));
+console.log('PASS sample eligibility, week protection, claims/budget, chat escaping, draft lifecycle and all route renders');
+
+const {practiceSeason}=await import('./dist/sample-season.js');
+const base={teams:[{id:0,name:'Home'},{id:1,name:'Away'}],weeks:[{week:1,lineup:ids,opponentLineup:ids,points:Object.fromEntries(ids.map(id=>[id,1])),games:[{a:0,b:1,home:7,away:8}]}]};
+let calculated=practiceSeason(base,s,ps,1);assert.equal(calculated.home,7);assert.equal(calculated.teams[0].losses,1);
+s.weeks[1]=[...ids.slice(0,6),'free'];calculated=practiceSeason(base,s,ps,1);assert.equal(calculated.home,null);assert.equal(calculated.incomplete,1);assert.equal(calculated.teams[0].played,0);assert.equal(calculated.teams[1].played,0);
+base.weeks[0].points.free=0;assert.equal(practiceSeason(base,s,ps,1).home,6);
+assert.throws(()=>mutateSample(s,'draft-review',{},ps));
+s.picks=Array.from({length:42},(_,i)=>'opponent'+i);const own=[0,11,12,23,24,35,36];own.forEach((index,i)=>s.picks[index]=ids[i]);
+assert.throws(()=>mutateSample(s,'draft-import',{},ps));mutateSample(s,'draft-review',{},ps);mutateSample(s,'draft-import',{},ps);assert.deepEqual(s.roster,ids);assert.deepEqual(s.weeks,{});assert.equal(new Set(s.lineup).size,7);
+console.log('PASS recalculation, missing versus zero, symmetric incomplete exclusion, validated snake roster import');

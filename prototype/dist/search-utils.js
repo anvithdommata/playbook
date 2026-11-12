@@ -1,0 +1,1 @@
+export function matchScore(q,text){q=q.toLowerCase().trim();text=text.toLowerCase();if(!q)return 0;if(text.startsWith(q))return -100;const at=text.indexOf(q);if(at>=0)return at;let i=0,first=-1,last=0;for(let j=0;j<text.length&&i<q.length;j++)if(text[j]===q[i]){if(first<0)first=j;last=j;i++}return i===q.length?200+last-first:Infinity}

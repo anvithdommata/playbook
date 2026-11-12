@@ -1,0 +1,232 @@
+// Playbook UI kit: small vanilla behaviours layered on existing markup.
+// Presentation only: no data is created, replaced or relabelled here.
+// Bottom sheet and animated tabs follow the behaviour of EasyUI "Sheet"/"Animated Tabs"
+// (MIT, github.com/Surajmaurya1/easyui); filter chips and profile menu follow affectUI
+// "Filter Menu"/"Profile Menu" (MIT). All code here is an original vanilla implementation;
+// see UI-KIT-LICENSES.txt.
+import {runCountUps} from './stat-cards.js';
+import {machine} from './state-machine.js';
+const phone=matchMedia('(max-width:900px)');
+const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+
+/* ---------------- 1. Bottom sheet for <dialog class="saved-dialog"> on phones ---------------- */
+let lockedScroll=0;
+function lockScroll(on){
+ const html=document.documentElement;
+ if(on&&!html.classList.contains('op-scroll-locked')){lockedScroll=scrollY;html.classList.add('op-scroll-locked');document.body.style.top=`-${lockedScroll}px`}
+ else if(!on&&html.classList.contains('op-scroll-locked')){html.classList.remove('op-scroll-locked');document.body.style.top='';scrollTo(0,lockedScroll)}
+}
+// Per-sheet gesture machine:
+//   idle ─press─▶ pressed ─drag─▶ dragging ─release─▶ settling ─settle─▶ idle
+//   pressed ─release─▶ idle;  idle | pressed | dragging | settling ─close─▶ closing
+//   any ─closed─▶ idle (the native close event, including closes from outside this file)
+const SHEET={
+ idle:{press:'pressed',close:'closing',closed:'idle'},
+ pressed:{drag:'dragging',release:'idle',close:'closing',closed:'idle'},
+ dragging:{release:'settling',close:'closing',closed:'idle'},
+ settling:{settle:'idle',press:'pressed',close:'closing',closed:'idle'},
+ closing:{closed:'idle'}
+};
+const sheets=new WeakMap();
+const sheetState=d=>{let m=sheets.get(d);if(!m){m=machine('idle',SHEET);sheets.set(d,m)}return m};
+function closeSheet(d){
+ if(!d.open)return;
+ if(reduced.matches||!phone.matches){d.close();return}
+ if(!sheetState(d).send('close'))return;
+ d.style.transition='transform .22s cubic-bezier(.4,0,1,1)';d.style.transform='translateY(105%)';
+ setTimeout(()=>d.close(),210);
+}
+function enhanceSheet(d){
+ if(d.dataset.sheet)return;d.dataset.sheet='1';
+ const sheet=sheetState(d);
+ const handle=document.createElement('div');handle.className='op-sheet-handle';handle.setAttribute('aria-hidden','true');handle.innerHTML='<span></span>';
+ d.prepend(handle);
+ lockScroll(true);
+ d.addEventListener('close',()=>{sheet.send('closed');d.style.transition='';d.style.transform='';if(!document.querySelector('dialog[open]'))lockScroll(false)});
+ // Escape animates the sheet out instead of snapping (native cancel still closes if JS fails)
+ d.addEventListener('cancel',e=>{if(phone.matches&&!reduced.matches&&!e.defaultPrevented){e.preventDefault();closeSheet(d)}});
+ // Tap on the backdrop (outside the sheet box) closes
+ d.addEventListener('click',e=>{if(e.target!==d||!phone.matches)return;const r=d.getBoundingClientRect();if(e.clientY<r.top)closeSheet(d)});
+ // Drag to dismiss: from the handle/header anywhere, or from content when scrolled to top
+ let start=null,last=0,lastT=0,velocity=0;
+ d.addEventListener('pointerdown',e=>{
+  if(!phone.matches||e.button>0)return;
+  if(e.target.closest('input,select,textarea,button,a,[contenteditable],.table-scroll,canvas'))return;
+  const fromHandle=e.target.closest('.op-sheet-handle,header');
+  if(!fromHandle&&d.scrollTop>0)return;
+  if(!sheet.send('press'))return;
+  start={y:e.clientY,id:e.pointerId,fromHandle};last=e.clientY;lastT=e.timeStamp;velocity=0;
+ });
+ d.addEventListener('pointermove',e=>{
+  if(!start||e.pointerId!==start.id||!sheet.is('pressed','dragging'))return;
+  const dy=e.clientY-start.y;
+  if(sheet.is('pressed')){if(Math.abs(dy)<6)return;if(dy<0&&!start.fromHandle){start=null;sheet.send('release');return}sheet.send('drag');d.setPointerCapture(e.pointerId);d.style.transition='none'}
+  const offset=dy>0?dy:-Math.sqrt(-dy)*2; // rubber-band upward
+  d.style.transform=`translateY(${offset}px)`;
+  velocity=(e.clientY-last)/Math.max(1,e.timeStamp-lastT);last=e.clientY;lastT=e.timeStamp;
+  e.preventDefault();
+ },{passive:false});
+ const end=e=>{
+  if(!start||e.pointerId!==start.id)return;
+  const dy=e.clientY-start.y;start=null;
+  if(!sheet.is('dragging')){sheet.send('release');return}
+  if(dy>Math.min(140,d.offsetHeight*.3)||velocity>.6){closeSheet(d);return}
+  sheet.send('release');
+  d.style.transition='transform .42s cubic-bezier(.2,1.35,.4,1)';d.style.transform='';  // spring back
+  setTimeout(()=>{if(sheet.send('settle'))d.style.transition=''},430);
+ };
+ d.addEventListener('pointerup',end);d.addEventListener('pointercancel',end);
+}
+// Every saved dialog opens through showModal; enhance it there.
+const _showModal=HTMLDialogElement.prototype.showModal;
+HTMLDialogElement.prototype.showModal=function(){
+ const opener=document.activeElement,key=opener?.closest?.('[data-detail],[data-native-info]');
+ const sel=key?(key.dataset.detail?`[data-detail="${CSS.escape(key.dataset.detail)}"]`:`[data-native-info="${CSS.escape(key.dataset.nativeInfo||'')}"]`):null;
+ const r=_showModal.apply(this,arguments);
+ if(this.classList.contains('saved-dialog')){enhanceSheet(this);
+  // the opener may be re-rendered while the sheet is open; return focus to its replacement
+  this.addEventListener('close',()=>setTimeout(()=>{if(sel&&(document.activeElement===document.body||!document.activeElement))document.querySelector(sel)?.focus()},0),{once:true})}
+ return r};
+
+export {closeSheet};
+
+/* ---------------- 2. Animated segmented tabs ---------------- */
+// A sliding pill sits behind the active option of any tab/segment group. Groups are re-rendered
+// by the app, so the last pill position per group is remembered and animated from (FLIP).
+const SEG='.tabs,.player-card-tabs,.ghost-preview-nav>nav,.op-seg';
+const ACTIVE='.active,.is-active,[aria-selected="true"],[aria-pressed="true"],[aria-current="page"],[aria-current="true"],.is-current';
+const segMemory=new Map();
+function segKey(g){return g.getAttribute('aria-label')||g.className}
+function syncSegments(){
+ for(const g of document.querySelectorAll(SEG)){
+  if(!g.offsetParent)continue;
+  if(!g.classList.contains('op-seg-ready'))g.classList.add('op-seg-ready');
+  let pill=g.querySelector(':scope>.op-seg-pill');
+  const fresh=!pill;
+  if(fresh){pill=document.createElement('span');pill.className='op-seg-pill';pill.setAttribute('aria-hidden','true');g.prepend(pill)}
+  const active=[...g.children].find(c=>c!==pill&&c.matches(ACTIVE));
+  if(!active){pill.style.opacity='0';continue}
+  const x=active.offsetLeft,y=active.offsetTop,w=active.offsetWidth,h=active.offsetHeight;
+  const key=segKey(g),prev=segMemory.get(key);
+  const target=`translate(${x}px,${y}px)`;
+  if(pill.dataset.at===`${x},${y},${w},${h}`)continue;
+  if(fresh&&prev&&!reduced.matches){
+   pill.style.transition='none';pill.style.transform=`translate(${prev.x}px,${prev.y}px)`;pill.style.width=prev.w+'px';pill.style.height=prev.h+'px';
+   pill.getBoundingClientRect();pill.style.transition='';
+  }else if(fresh){pill.style.transition='none';requestAnimationFrame(()=>pill.style.transition='')}
+  pill.style.opacity='1';pill.style.transform=target;pill.style.width=w+'px';pill.style.height=h+'px';pill.dataset.at=`${x},${y},${w},${h}`;
+  segMemory.set(key,{x,y,w,h});
+ }
+}
+let segRaf=0;const queueSeg=()=>{cancelAnimationFrame(segRaf);segRaf=requestAnimationFrame(()=>{syncSegments();runCountUps()})};
+new MutationObserver(queueSeg).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class','aria-selected','aria-pressed','aria-current']});
+addEventListener('resize',queueSeg);document.addEventListener('gridiron:render',queueSeg);queueSeg();
+// Arrow-key roving for role=group segment bars (tablists already handle their own keys)
+document.addEventListener('keydown',e=>{
+ const g=e.target.closest?.('.tabs[role=group],.op-seg[role=group]');if(!g||!['ArrowLeft','ArrowRight'].includes(e.key))return;
+ const items=[...g.querySelectorAll('button')];const i=items.indexOf(e.target);if(i<0)return;
+ e.preventDefault();items[(i+(e.key==='ArrowRight'?1:-1)+items.length)%items.length].focus();
+});
+
+/* ---------------- 5. Undo toast for lineup moves ---------------- */
+let toastTimer=0;
+document.addEventListener('playbook:undoable',e=>{
+ const {message,undo}=e.detail||{};if(!message||typeof undo!=='function')return;
+ let t=document.querySelector('.op-toast');
+ if(!t){t=document.createElement('div');t.className='op-toast';t.setAttribute('role','status');t.setAttribute('aria-live','polite');document.body.append(t)}
+ t.innerHTML='<span></span><button type="button">Undo</button>';
+ t.querySelector('span').textContent=message;
+ const hide=()=>{t.classList.remove('is-on');clearTimeout(toastTimer)};
+ t.querySelector('button').onclick=()=>{const ok=undo();hide();if(ok===false){t.querySelector('span').textContent='Undo no longer available'}};
+ requestAnimationFrame(()=>t.classList.add('is-on'));
+ clearTimeout(toastTimer);toastTimer=setTimeout(hide,6000);
+});
+
+/* ---------------- 5b. Skeletons while a page fetches ---------------- */
+const SKELETON=`<div class="op-skeleton" aria-hidden="true"><div class="op-card"><span class="op-skel" style="width:46%;height:22px;border-radius:999px"></span><span class="op-skel" style="width:38%;height:34px"></span><div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px"><span class="op-skel" style="height:86px;border-radius:18px"></span><span class="op-skel" style="height:86px;border-radius:18px"></span></div></div><div class="op-card">${'<div class="op-skel-row"><span class="op-skel" style="height:32px"></span><span class="op-skel" style="height:40px;border-radius:50%"></span><span class="op-skel" style="height:14px;width:70%"></span><span class="op-skel" style="height:18px"></span></div>'.repeat(5)}</div></div>`;
+function skeletons(){
+ const root=document.getElementById('platform-page');if(!root)return;
+ const only=root.children.length===1&&root.firstElementChild.tagName==='P'&&/^Loading/i.test(root.textContent.trim());
+ if(only){root.firstElementChild.classList.add('op-loading-text');root.insertAdjacentHTML('beforeend',SKELETON)}
+}
+new MutationObserver(skeletons).observe(document.getElementById('content'),{childList:true,subtree:true});skeletons();
+
+/* ---------------- 6a. Player filter menu with removable chips (after affectUI "Filter Menu", MIT) ---------------- */
+// The existing controls stay the source of truth; this only collapses them behind a Filters
+// button and mirrors active values as chips. Removing a chip resets that control and fires
+// the same change/input event the app already listens to.
+let filtersOpen=false;
+const opt=sel=>sel?.selectedOptions?.[0]?.textContent.trim()||sel?.value;
+function activeFilters(panel){
+ const q=s=>panel.querySelector(s),out=[];
+ const team=q('#nfl-team');if(team&&team.value!=='ALL')out.push({label:`Team · ${opt(team)}`,el:team,reset:'ALL'});
+ const health=q('#player-health');if(health&&health.value!=='all')out.push({label:opt(health),el:health,reset:'all'});
+ const min=q('#min-points');if(min?.value!=='' && min)out.push({label:`≥ ${min.value} PPR`,el:min,reset:''});
+ const max=q('#max-points');if(max?.value!=='' && max)out.push({label:`≤ ${max.value} PPR`,el:max,reset:''});
+ const avail=q('#availability');if(avail&&avail.value!=='all')out.push({label:opt(avail),el:avail,reset:'all'});
+ const search=q('#player-search');if(search?.value)out.push({label:`“${search.value}”`,el:search,reset:''});
+ const colVal=q('input[aria-label="Column filter value"]');if(colVal?.value){const col=q('select[aria-label="Filter table column"]');out.push({label:`${col&&col.value!=='-1'?opt(col):'Any column'} · ${colVal.value}`,el:colVal,reset:''})}
+ return out;
+}
+function resetControl(el,value){el.value=value;el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}))}
+function enhanceFilters(){
+ const panel=document.querySelector('.table-panel');if(!panel||!panel.querySelector('#nfl-team,#player-search'))return;
+ const bars=[...panel.querySelectorAll(':scope>.interactive-toolbar')];if(!bars.length)return;
+ const toolbar=panel.querySelector(':scope>.table-toolbar');if(!toolbar)return;
+ if(!panel.classList.contains('op-filterable'))panel.classList.add('op-filterable');if(panel.classList.contains('op-filters-open')!==filtersOpen)panel.classList.toggle('op-filters-open',filtersOpen);
+ bars.forEach((b,i)=>{if(!b.classList.contains('op-filter-body'))b.classList.add('op-filter-body');if(!b.id)b.id=`op-filter-body-${i}`});
+ const active=activeFilters(panel);
+ let btn=toolbar.querySelector('.op-filter-toggle');
+ if(!btn){btn=document.createElement('button');btn.type='button';btn.className='op-filter-toggle';toolbar.append(btn);
+  btn.addEventListener('click',()=>{if(document.documentElement.dataset.filterSheet==='on'){document.dispatchEvent(new CustomEvent('playbook:open-filters',{detail:{opener:btn}}));return}filtersOpen=!filtersOpen;enhanceFilters();if(filtersOpen)panel.querySelector('.op-filter-body select,.op-filter-body input')?.focus()})}
+ const setIf=(el,attr,v)=>{if(el.getAttribute(attr)!==v)el.setAttribute(attr,v)};setIf(btn,'aria-expanded',String(filtersOpen));setIf(btn,'aria-controls',bars.map(b=>b.id).join(' '));
+ const btnHtml=`<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>Filters${active.length?`<span class="op-count">${active.length}</span>`:''}`;if(btn.dataset.html!==btnHtml&&document.documentElement.dataset.filterSheet!=='on'){btn.innerHTML=btnHtml;btn.dataset.html=btnHtml}
+ let chips=panel.querySelector(':scope>.op-chips');
+ if(!chips){chips=document.createElement('div');chips.className='op-chips';chips.setAttribute('aria-label','Active filters');chips.setAttribute('role','group');toolbar.after(chips)}
+ if(chips.hidden!==!active.length)chips.hidden=!active.length;
+ const chipHtml=active.map((f,i)=>`<span class="op-chip">${f.label.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}<button type="button" data-chip="${i}" aria-label="Remove filter ${f.label.replace(/"/g,'')}">×</button></span>`).join('')+(active.length>1?'<button type="button" class="op-chip-clear" data-chip="all">Clear all</button>':'');if(chips.dataset.html!==chipHtml){chips.innerHTML=chipHtml;chips.dataset.html=chipHtml}
+ chips.onclick=e=>{const b=e.target.closest('[data-chip]');if(!b)return;const list=b.dataset.chip==='all'?active:[active[+b.dataset.chip]];list.forEach(f=>resetControl(f.el,f.reset));setTimeout(()=>document.querySelector('.op-filter-toggle')?.focus(),0)};
+}
+let filterRaf=0;new MutationObserver(()=>{cancelAnimationFrame(filterRaf);filterRaf=requestAnimationFrame(enhanceFilters)}).observe(document.getElementById('content'),{childList:true,subtree:true});
+document.addEventListener('input',e=>{if(e.target.closest?.('.table-panel'))requestAnimationFrame(enhanceFilters)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&filtersOpen&&e.target.closest?.('.op-filter-body')){filtersOpen=false;enhanceFilters();document.querySelector('.op-filter-toggle')?.focus()}});
+addEventListener('hashchange',()=>{filtersOpen=false});
+
+/* ---------------- 6b. Profile / account menu (after affectUI "Profile Menu", MIT) ---------------- */
+const PERSON='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.6"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>';
+function buildProfile(){
+ const bar=document.querySelector('.taskbar-actions');if(!bar||bar.querySelector('.op-profile'))return;
+ const wrap=document.createElement('div');wrap.className='op-profile';
+ wrap.innerHTML=`<button type="button" class="op-avatar" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">${PERSON}</button><div class="op-menu" role="menu" aria-label="Account" hidden></div>`;
+ bar.append(wrap);
+ const btn=wrap.firstElementChild,menu=wrap.lastElementChild;
+ const items=()=>[...menu.querySelectorAll('[role=menuitem]')];
+ const close=(focus=true)=>{menu.hidden=true;btn.setAttribute('aria-expanded','false');if(focus)btn.focus()};
+ async function open(){
+  menu.innerHTML='<div class="op-menu-head"><span class="op-skel" style="width:70%;height:12px"></span></div>';menu.hidden=false;btn.setAttribute('aria-expanded','true');
+  let me=null,failed=false;try{const r=await fetch('/api/auth/me');me=r.ok?(await r.json()).user:null;if(!r.ok)failed=true}catch{failed=true}
+  if(menu.hidden)return;
+  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const head=me?`<div class="op-menu-head"><span class="op-avatar static">${esc((me.email||'?')[0].toUpperCase())}</span><div><strong>${esc(me.email||'Signed in')}</strong><small>${esc(me.role||'USER')}${me.verified===false?' · unverified':''}</small></div></div>`:`<div class="op-menu-head"><span class="op-avatar static">${PERSON}</span><div><strong>${failed?'Account status unavailable':'Not signed in'}</strong><small>${failed?'Could not reach the account service':'Sample demo works without an account'}</small></div></div>`;
+  const link=(href,label)=>`<a role="menuitem" tabindex="-1" href="${href}">${label}</a>`;
+  menu.innerHTML=head+'<div class="op-menu-group">'+(me?link('#account','Account &amp; security')+link('#leagues','Your leagues'):link('#account','Sign in or create account'))+link('#lab','Projection sources')+(me?.role==='ADMIN'?link('#admin','Admin console'):'')+'</div><div class="op-menu-group">'+`<button role="menuitem" tabindex="-1" class="op-menu-theme" data-theme-toggle></button>`+(me?`<button role="menuitem" tabindex="-1" data-op-logout>Sign out</button>`:'')+'</div>';
+  document.dispatchEvent(new Event('gridiron:render')); // lets theme.js label the toggle
+  items()[0]?.focus();
+ }
+ btn.addEventListener('click',()=>menu.hidden?open():close());
+ menu.addEventListener('click',async e=>{
+  const t=e.target.closest('[role=menuitem]');if(!t)return;
+  if(t.matches('[data-op-logout]')){t.disabled=true;try{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}finally{location.hash='#account';location.reload()}return}
+  if(t.matches('a'))close(false);
+ });
+ wrap.addEventListener('keydown',e=>{
+  if(menu.hidden)return;const list=items(),i=list.indexOf(document.activeElement);
+  if(e.key==='Escape'){e.preventDefault();close()}
+  else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();list[(i+(e.key==='ArrowDown'?1:-1)+list.length)%list.length]?.focus()}
+  else if(e.key==='Home'||e.key==='End'){e.preventDefault();list[e.key==='Home'?0:list.length-1]?.focus()}
+  else if(e.key==='Tab')close(false);
+ });
+ document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!wrap.contains(e.target))close(false)});
+ addEventListener('hashchange',()=>{if(!menu.hidden)close(false)});
+}
+buildProfile();

@@ -1,0 +1,42 @@
+Playbook UI kit attributions (dist/ui-kit.js, dist/stat-cards.js, dist/opero.css)
+
+No component source code was copied from the libraries below. Each behaviour was
+re-implemented in vanilla JavaScript/CSS for Playbook's non-React pages, using the
+public component pages as behavioural references. Attribution is recorded because
+the designs informed the implementation.
+
+1. EasyUI (https://easyui.site, https://github.com/Surajmaurya1/easyui)
+   Referenced: Sheet, Animated Tabs, Stat Card, Badge.
+   License: MIT License, Copyright (c) 2026 Suraj Maurya.
+
+2. affectUI (https://www.affectui.com)
+   Referenced: Segmented Control, Filter Menu, Profile Menu (free components only).
+   License: MIT (free components, as stated by the project). No Pro/paid component used.
+
+3. Layro (https://layro.dev) was reviewed and not used: it is a React/Tailwind/shadcn
+   registry installed through its CLI/MCP, the full catalog requires sign-in, and
+   per-component licences were not visible without signing in.
+
+4. Newsreader typeface (dist/fonts/newsreader-variable-latin.woff2)
+   Copyright 2020 The Newsreader Project Authors. SIL Open Font License 1.1;
+   full text in dist/fonts/Newsreader-OFL.txt.
+
+MIT License text (applies to the MIT-licensed references above):
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

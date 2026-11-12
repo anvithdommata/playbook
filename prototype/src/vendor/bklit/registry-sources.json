@@ -1,0 +1,614 @@
+[
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/line-chart.tsx",
+    "sha256": "90e7332091ce5afb5652f8034b7008e9067f4d90410ae0a387992984a9886e1e"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/time-series-chart-shell.tsx",
+    "sha256": "88d741d92f2995eb5d631dbeb5ac94a0af7c0745431b6963f242a506d43c351e"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/reference-area-registration-context.tsx",
+    "sha256": "1bdf081f8d454f6e9b678d4b470aabbade8fb7b47d9bcf8a44e05887e11aa347"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/projection-config.ts",
+    "sha256": "fb7e04bbaac83119bcbe5fcfea4c2c713d80ec3cf65dc8a427d506edeca4bf59"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/band-config.ts",
+    "sha256": "33ac4a3361d0ea0159475fcec6d02a7e97c017b0d48964793a0f4fddb83bcc60"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/projection-utils.ts",
+    "sha256": "a7d6c269220dcce466e2eaf620081d488fbef1a372ed3d9cff4fd76298232e0f"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/projection-line.tsx",
+    "sha256": "a758c1b2c5af8162c2f2bf5a5e70b00ca9f370c9985b3dcd2559e575b3ba40b9"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/projection-line-end-marker.tsx",
+    "sha256": "a30f9c2006f21ed673ac916efa69fcfc09e4260f7d98783683d646a52a47136c"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/line-series-terminal-marker.tsx",
+    "sha256": "02e65354d92f02c52a67aa59220fb768070811bd900c2d424b3362f888b10d4c"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/chart-child-passthrough.ts",
+    "sha256": "3a8eeaf2dca433f608839697810fb4890a082505b49b13202afad03024272ed1"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/series-bar-layout.ts",
+    "sha256": "3e834065bf086275b263b2f5a0737a544dc4dfbfc7aa533191fcd0365feefb2c"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/line.tsx",
+    "sha256": "70a8d345e7376ae48af7bd6d960e063d139685e6bb8fba26e7da3929aadba856"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/band.tsx",
+    "sha256": "362021d6ff6cb46d6d1d3beea7170cd56edc3eb2a2510e2a007fa13412ce0179"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/band-geometry.ts",
+    "sha256": "bd0b7ac42e85c094fcccaee4f26de73842f9dbf4322b1c7c165bbe8fbbf7cad9"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/use-animated-band.ts",
+    "sha256": "dc6d334ed05a3289e433eae2f0cb8561c453b4218640ba56d33a086740ce921a"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/bollinger.ts",
+    "sha256": "f308fb5893090bec100f0ba89034873eed6d62ad612fb04422e1d1754a50d232"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/line-chart-loading.tsx",
+    "sha256": "0d2803b3b0e71e92afb3119aa0cbce19c08a932b948c9e4d0ba959e62dc138f1"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/line-loading-pulse.tsx",
+    "sha256": "04ed94b7d657b8293ab8d56ce241b4cb73894d61fa5e9ca907d4a5fa80bedc4e"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/loading-sweep.tsx",
+    "sha256": "70e3f62e75431d43cbe27830b3b5ccc6cf9c21441a0724bbcdc8a5f549dea48b"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/line-loading-timing.ts",
+    "sha256": "e2328b4a9502014022dd671c6086ede1b6bd4ce8da02f04a8d251634bee0e4f4"
+  },
+  {
+    "registry": "line-chart",
+    "url": "https://ui.bklit.com/r/line-chart.json",
+    "path": "charts/chart-loading-label.tsx",
+    "sha256": "22ec5be1e783d307694172a493727d4c11262de2ff323a6d13ab6246bfe37450"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/chart-context.tsx",
+    "sha256": "7f3e8f4d57a8a0be48270387133c55731135829e7becad9187ba68a34fa0cf2b"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/reference-area-config.ts",
+    "sha256": "6d5a08ea977f9181f78ebf7e32d5d1dd4f70fb4c645fa11006b9f62b45f223e5"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/use-chart-interaction.ts",
+    "sha256": "a314867549e8f74154b380723285e440c6c10bb0e37a58520f4ce0fb7356e93a"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/y-axis-scales.ts",
+    "sha256": "4bd7bfee4e0ef50e185ed96ed910af6236793663b5947f14778513b6e70a8fe1"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/y-axis-ticks.ts",
+    "sha256": "2b8b5eae899adca35419007248a863566626919e651d611ee431b9f68cc1ed62"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/chart-phase.ts",
+    "sha256": "1dd53632aa57857f0302c2f8376b1882da324451040f47b35fad50167a2f15a4"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/y-domain-utils.ts",
+    "sha256": "332d8ed6cbc7c88b88c1d487f35a3b70983c473752bb9d3a38ff1216fcbc3aa1"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/filter-data-by-x-domain.ts",
+    "sha256": "cd4262b0f5bb84c54d49efa4565ec6f3a64870b7d7c1349dfe685ec6e198fdf4"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/generate-chart-skeleton-data.ts",
+    "sha256": "7673a08792a7623133660473663da5e94bf519ddc54689bb024b7a2b78f58393"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/use-animated-y-domains.ts",
+    "sha256": "348fc520f2205ce0baab1a66ae2214cad93a9582b7bf242fc717f23fc4fc8436"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/use-chart-phase-orchestrator.ts",
+    "sha256": "cab5d1a76f2c9525be7a562fcff19f29108a58f5ee24f0d38fd58d45bff3e854"
+  },
+  {
+    "registry": "chart-context",
+    "url": "https://ui.bklit.com/r/chart-context.json",
+    "path": "charts/line-loading-timing.ts",
+    "sha256": "e2328b4a9502014022dd671c6086ede1b6bd4ce8da02f04a8d251634bee0e4f4"
+  },
+  {
+    "registry": "utils",
+    "url": "https://ui.bklit.com/r/utils.json",
+    "path": "lib/utils.ts",
+    "sha256": "4acbc7165a8d54738ff62b51414e772c08fe78434e524e6d8770180d3ba2925f"
+  },
+  {
+    "registry": "chart-utils",
+    "url": "https://ui.bklit.com/r/chart-utils.json",
+    "path": "charts/chart-formatters.ts",
+    "sha256": "313affca68d84aff34b0b6ca74ae8626fcebb54d811707d40b10936a06b6dbd0"
+  },
+  {
+    "registry": "chart-utils",
+    "url": "https://ui.bklit.com/r/chart-utils.json",
+    "path": "charts/decimate-time-series.ts",
+    "sha256": "5b9cb92a94b34f4de5de550c87404833f0a215aceb1f28213cad0bdfb57ba47c"
+  },
+  {
+    "registry": "chart-utils",
+    "url": "https://ui.bklit.com/r/chart-utils.json",
+    "path": "charts/use-scheduled-tooltip.ts",
+    "sha256": "39bc115f0465271f5fce33a69e9a1c032f6a849559a5c777fe62cd1d9650259b"
+  },
+  {
+    "registry": "chart-animation",
+    "url": "https://ui.bklit.com/r/chart-animation.json",
+    "path": "charts/animation.ts",
+    "sha256": "bd91d889c06e719f74069ee7141cf69a51e4f238e6b37f762399d239f1ea4521"
+  },
+  {
+    "registry": "chart-animation",
+    "url": "https://ui.bklit.com/r/chart-animation.json",
+    "path": "charts/motion-utils.ts",
+    "sha256": "42bee04facfc758f9a4b89607040a9e8bb40a5cfafe4bb4e363f1fcd1cb1f858"
+  },
+  {
+    "registry": "chart-animation",
+    "url": "https://ui.bklit.com/r/chart-animation.json",
+    "path": "charts/use-mount-progress.ts",
+    "sha256": "b92d47c939375b37e5aa5bc674e132e1b2e6fbde7cb0b73711325446ca178e19"
+  },
+  {
+    "registry": "chart-animation",
+    "url": "https://ui.bklit.com/r/chart-animation.json",
+    "path": "charts/use-enter-complete.ts",
+    "sha256": "f237dc0a73b6bfe77f8ceb15e5b52222dc77d5739ee7e1a560046712ded6b6cc"
+  },
+  {
+    "registry": "chart-animation",
+    "url": "https://ui.bklit.com/r/chart-animation.json",
+    "path": "charts/chart-reveal-clip.tsx",
+    "sha256": "581c6c978b513e552b8571eb5c573386b28291975a745ad46d3efef4e08af320"
+  },
+  {
+    "registry": "chart-animation",
+    "url": "https://ui.bklit.com/r/chart-animation.json",
+    "path": "charts/static-chart-preview-context.tsx",
+    "sha256": "231d750e55824c86c3f79fd18870bb43633cf47fae4c33f8c218fea7eab8f551"
+  },
+  {
+    "registry": "chart-animation",
+    "url": "https://ui.bklit.com/r/chart-animation.json",
+    "path": "charts/chart-defs.ts",
+    "sha256": "3450fd3a5b52169b6cbfb10ea87dc4ef8feafeefc5ace88ef45366051926d5d0"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/path-stroke-utils.ts",
+    "sha256": "1c3cbb715eb143995dfec320a53524a60ef790db0fdafca1ebf3502fde223dc4"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/series-path-utils.ts",
+    "sha256": "dffa0bfd2d383551c479bff0cffc0bc0391b576cfccfbe345079cd477d1742f0"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/use-animated-series-path.ts",
+    "sha256": "6bbf2fa2d0eab22103fa4113d2f9c50337c49892db82555880d9f4f695282316"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/highlight-segment-bounds.ts",
+    "sha256": "b5a304c3b9907823f7c0762443304dc6fc16c5ec76c9c927742f7250465e97b3"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/highlight-segment.tsx",
+    "sha256": "6eee8de0c0bab81de06e61fc050ac557dca2b690548bbc264b4b4cee54890a3a"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/dash-tail-stroke.tsx",
+    "sha256": "42e25bc552b9eab95f6960ae75a633c6c5dd515d38654ce954f2fcb1df6cee89"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/series-dash-tail-overlay.tsx",
+    "sha256": "62425aae177b81d3ee730d3d379ed2e43e6ec998bd2d17851f01de265b434582"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/series-highlight-layer.tsx",
+    "sha256": "c9d5d19fe7fb3e1cf6dd3d054ef89538920b523f4899ea78a37f63b976fa00ac"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/chart-legend-hover.tsx",
+    "sha256": "fb31f3648fed0aba2d92792ee943a6317b5051532d5738855bae24a496403882"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/series-hover-dim.tsx",
+    "sha256": "3eb2c82aa794c2b263bef2dba8bfe81ef9fb63b78891225d3cf951b0c89483ba"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/series-point-marker.tsx",
+    "sha256": "9775cb40e04639fafa29c675619e6ebbaf20984d353cf41fdc5d10fe1034ea04"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/series-markers.tsx",
+    "sha256": "3092cd49e81cdbcf51077fdc9a39ff7ab2f88e4c31bc22652ef58c58d92a397b"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/use-highlight-segment.ts",
+    "sha256": "b2326deb10fd730d70471de998f3e0258d222838f4310a27f774391405bdc0df"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/area-gradient-defs.tsx",
+    "sha256": "4dd07b0a7fa5822f20a5287722c075aff0b9aa39411ad048f7a03b7dec4c7c42"
+  },
+  {
+    "registry": "chart-series",
+    "url": "https://ui.bklit.com/r/chart-series.json",
+    "path": "charts/fade-edges.ts",
+    "sha256": "74eebe91d37b5b5d4b4227c590edcf2cf8de7c68dc359827910e0bc0f25bb120"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/chart-config-context.tsx",
+    "sha256": "65c9fae029556283adf951203679147f9708187df6ec62cbe961b4e250c0b210"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/indicator-fade.ts",
+    "sha256": "e2d87a04e32b40e9452155d1ea841038f3d3bc3c55e4ec7bc26df18f9a28adf8"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/tooltip/chart-tooltip.tsx",
+    "sha256": "94402ba0d388d13a9b7b2d103abcb759d90481bb8c983b0fc50777a3d2c89354"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/tooltip/tooltip-box.tsx",
+    "sha256": "5713d95681c357e8aa25cb8906c3ce88b0f23d510fba154311d8f17dcb797589"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/tooltip/tooltip-content.tsx",
+    "sha256": "c94c3ca64e7f18609b2fe13032e8eb806bf97924cf289c98dfeb027d97641c0c"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/tooltip/tooltip-dot.tsx",
+    "sha256": "a0ce781a4970d7f24fb87344aab6aac0875508a15787e3d7eef0fe7f96a65771"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/tooltip/tooltip-indicator.tsx",
+    "sha256": "66f49f2ba8ed7674a52b60e3de58066cb2afbf19d780e53f5b4f98ed57969df7"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/tooltip/use-delayed-tooltip-data.ts",
+    "sha256": "23362df0d4e2e8d00b13ba8d1ed999ebaf23655f41996779013800e61538ac96"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/tooltip/date-ticker.tsx",
+    "sha256": "3ef86d2b838444d527719c5430f3d64c2545f94ea1e9665c2aeaa8c89fbdd7ba"
+  },
+  {
+    "registry": "chart-tooltip",
+    "url": "https://ui.bklit.com/r/chart-tooltip.json",
+    "path": "charts/tooltip/index.ts",
+    "sha256": "e53d18261fd4943216d850992cc2fe5127aa50ec36818e01f375b18ba98ddfd3"
+  },
+  {
+    "registry": "grid",
+    "url": "https://ui.bklit.com/r/grid.json",
+    "path": "charts/grid.tsx",
+    "sha256": "f2ad9cd94ba3b2df6cd4b15d6a7ea7bff4b2e577a5a18e820e3eb1684956717c"
+  },
+  {
+    "registry": "grid",
+    "url": "https://ui.bklit.com/r/grid.json",
+    "path": "charts/use-grid-shimmer.ts",
+    "sha256": "cc3f402c8b6215fcaa7707a3181085b9e77e936a610575b08a0df4bea35141fb"
+  },
+  {
+    "registry": "x-axis",
+    "url": "https://ui.bklit.com/r/x-axis.json",
+    "path": "charts/x-axis.tsx",
+    "sha256": "23636c310509afb92b89d6bbcee63a7f009f1edb3f6d094cb2838de7773c665c"
+  },
+  {
+    "registry": "x-axis",
+    "url": "https://ui.bklit.com/r/x-axis.json",
+    "path": "charts/responsive-chart-label-count.ts",
+    "sha256": "b34a2a6c060c66f31d49956d21bd7f4787a32209fb116205418ee4851e7c094d"
+  },
+  {
+    "registry": "shimmering-text",
+    "url": "https://ui.bklit.com/r/shimmering-text.json",
+    "path": "shimmering-text.tsx",
+    "sha256": "5b60cf1f5c1972722b49170f565d62794d6e6d4d3013ec101b6fa8a4f96a9e70"
+  },
+  {
+    "registry": "chart-parent-size",
+    "url": "https://ui.bklit.com/r/chart-parent-size.json",
+    "path": "charts/chart-parent-size.tsx",
+    "sha256": "ed594d54fc556df3b560d4f39bd882b710132031e5c441111da6a0542428803e"
+  },
+  {
+    "registry": "background",
+    "url": "https://ui.bklit.com/r/background.json",
+    "path": "charts/background.tsx",
+    "sha256": "de5422be53c88fadb5ef63b9bc4ecffbf2f1a3b28a3fd64f1fe0894384d2815b"
+  },
+  {
+    "registry": "background",
+    "url": "https://ui.bklit.com/r/background.json",
+    "path": "charts/pattern-preset.tsx",
+    "sha256": "b877d4479a805dd72d7daee5be4cc6b82243b9f4026f84e0085d0639dcb6e2d0"
+  },
+  {
+    "registry": "background",
+    "url": "https://ui.bklit.com/r/background.json",
+    "path": "charts/visx-pattern.tsx",
+    "sha256": "5b1a1246f807db20e47a5d8cd9dddb439cb619eb73b8a7e94a4244ae2b5b833c"
+  },
+  {
+    "registry": "patterns",
+    "url": "https://ui.bklit.com/r/patterns.json",
+    "path": "charts/patterns/index.ts",
+    "sha256": "8e693999038bcdeeeaba498a1c201fbd7298536b5ca571c6d753e46e696cc0b0"
+  },
+  {
+    "registry": "patterns",
+    "url": "https://ui.bklit.com/r/patterns.json",
+    "path": "charts/patterns/pattern.tsx",
+    "sha256": "088e5f19232a9cfdd2bb2e4cfcf573780b4bb5761c56cefd42e736fe0fd02c39"
+  },
+  {
+    "registry": "patterns",
+    "url": "https://ui.bklit.com/r/patterns.json",
+    "path": "charts/patterns/constants.ts",
+    "sha256": "797b9d6ae5dd9213590d5cff77da5145554fa71ecb311916d8b4a54fe020367f"
+  },
+  {
+    "registry": "patterns",
+    "url": "https://ui.bklit.com/r/patterns.json",
+    "path": "charts/patterns/lines.tsx",
+    "sha256": "e4fd9eae5f0e4a3a9c3267b151f9ef6baf5ecaeefd0306ac0086db77e88f5110"
+  },
+  {
+    "registry": "patterns",
+    "url": "https://ui.bklit.com/r/patterns.json",
+    "path": "charts/patterns/circles.tsx",
+    "sha256": "0603639825b91fb9493ce2b3ff25bf1484c58494440a5873ccd9e2d529380a06"
+  },
+  {
+    "registry": "patterns",
+    "url": "https://ui.bklit.com/r/patterns.json",
+    "path": "charts/patterns/waves.tsx",
+    "sha256": "9126f38bc53a9fe1f7da59be2137e497102e40893b8916f3961e26e80df934ed"
+  },
+  {
+    "registry": "patterns",
+    "url": "https://ui.bklit.com/r/patterns.json",
+    "path": "charts/patterns/hexagons.tsx",
+    "sha256": "6da0d4aee7897e8953f137be102eb95348715a1cc6ffb49f92d6be35c81277ec"
+  },
+  {
+    "registry": "patterns",
+    "url": "https://ui.bklit.com/r/patterns.json",
+    "path": "charts/patterns/path.tsx",
+    "sha256": "f395f35525c70349b5bcb9280f132feda109653db8eb88e55181150d7ba16264"
+  },
+  {
+    "registry": "patterns",
+    "url": "https://ui.bklit.com/r/patterns.json",
+    "path": "charts/patterns/LICENSE-visx-pattern",
+    "sha256": "8c766533b7d4200b4dfb1a1afff396e3665460d21d7b4c34d059efcb5a332c84"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/bar-chart.tsx",
+    "sha256": "34a67923deaf36c59c93e20aa859bc4a77da5dad2804ec2c198c5546330040ec"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/chart-child-passthrough.ts",
+    "sha256": "3a8eeaf2dca433f608839697810fb4890a082505b49b13202afad03024272ed1"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/chart-legend-hover.tsx",
+    "sha256": "fb31f3648fed0aba2d92792ee943a6317b5051532d5738855bae24a496403882"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/bar.tsx",
+    "sha256": "cc1ba274daa68deea3ed6e6e6439b78ab98ed83ca3c940857ee31ec0d3477bdb"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/bar-value-label-layout.ts",
+    "sha256": "4b9e6a707c6d2d453d30bb7db0b857712df97c5878f583ba2cc5fe88ba764afa"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/bar-squares.tsx",
+    "sha256": "72017966b6df0107944eead13ceeba4ef1bc06305bb8c8b20b90e6fef355c39e"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/bar-squares-layout.ts",
+    "sha256": "eaea7f00696b5d1c600e00b4e47f7a7d4082315e1da8bce15485627282fc5274"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/pattern-preset.tsx",
+    "sha256": "b877d4479a805dd72d7daee5be4cc6b82243b9f4026f84e0085d0639dcb6e2d0"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/visx-pattern.tsx",
+    "sha256": "5b1a1246f807db20e47a5d8cd9dddb439cb619eb73b8a7e94a4244ae2b5b833c"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/bar-depth-geometry.ts",
+    "sha256": "dce3598a113b676eec41da3addec2ff29137b452b9705b3abc7b5fef8b5cf66f"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/bar-x-axis.tsx",
+    "sha256": "46e6d682194ac95de179c8ba74583b5ab7ad0cdefba5386704cef00887243766"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/responsive-chart-label-count.ts",
+    "sha256": "b34a2a6c060c66f31d49956d21bd7f4787a32209fb116205418ee4851e7c094d"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/bar-y-axis.tsx",
+    "sha256": "d8031a12dc5f75d7fcaa5cd9603c98dfa19ad784053587e794e301b158d17dad"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/loading-sweep.tsx",
+    "sha256": "70e3f62e75431d43cbe27830b3b5ccc6cf9c21441a0724bbcdc8a5f549dea48b"
+  },
+  {
+    "registry": "bar-chart",
+    "url": "https://ui.bklit.com/r/bar-chart.json",
+    "path": "charts/bar-chart-loading.tsx",
+    "sha256": "1308a679f6185d8916f659291c9c14a5d675ec197e03fbdab0cbdb0583c03b82"
+  }
+]

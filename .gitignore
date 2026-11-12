@@ -1,0 +1,33 @@
+# Allowlist: everything at the top level is ignored unless listed below.
+/*
+!/.gitignore
+!/README.md
+!/docs/
+!/.github/
+!/prototype/
+!/research/
+
+# Secrets and private data — never commit.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite
+*.sqlite-*
+*.db
+prototype/data/
+**/owner.json
+
+# Dependencies, build noise, logs.
+node_modules/
+*.log
+server.out.log
+test-results/
+.DS_Store
+
+# Third-party site captures and audits (other sites' pages, possibly signed-in league views).
+research/*-captures/
+research/*-audit-*/
+research/sample-workspace-checks/
+prototype/research/

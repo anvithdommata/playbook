@@ -1,0 +1,45 @@
+{
+  "name": "playbook-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "build": "node scripts/build-charts.mjs",
+    "check": "node --check dist/app.js && node --check server.mjs && node check.mjs",
+    "check:api": "node backend.test.mjs && node cached-source.test.mjs && node football-feed.test.mjs && node trending-api.test.mjs",
+    "check:workspace": "node workspace.test.mjs",
+    "check:engine": "node engine.test.mjs && node lifecycles.test.mjs",
+    "check:identity": "node identity.test.mjs",
+    "check:backup": "node backup.test.mjs",
+    "check:ui": "node ui-render.test.mjs && node saved-fantasy.test.mjs && node logo-reveal.test.mjs && node stat-cards.test.mjs && node state-machine.test.mjs && node lineup-check.test.mjs",
+    "check:assistant": "node assistant.test.mjs && node assistant-tools.test.mjs && node assistant-tracing.test.mjs && node assistant-secretary.test.mjs"
+  },
+  "dependencies": {
+    "@langchain/core": "latest",
+    "@langchain/google": "latest",
+    "@number-flow/react": "latest",
+    "@visx/curve": "4.0.0",
+    "@visx/event": "4.0.0",
+    "@visx/gradient": "4.0.0",
+    "@visx/grid": "4.0.0",
+    "@visx/responsive": "4.0.0",
+    "@visx/scale": "4.0.0",
+    "@visx/shape": "4.0.0",
+    "api-anything": "0.3.1",
+    "clsx": "latest",
+    "d3-array": "latest",
+    "d3-shape": "latest",
+    "langsmith": "0.11.1",
+    "motion": "latest",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "tailwind-merge": "latest",
+    "playwright-core": "1.64.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.0",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.1.0"
+  }
+}

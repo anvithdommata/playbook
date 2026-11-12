@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+// Render the real modules without a browser or external requests. This checks HTML branches and escaping, not layout.
+global.document={addEventListener(){},querySelector(){return null;},hidden:true};
+const interval=global.setInterval;global.setInterval=()=>0;
+const user={id:'a',email:'test@example.test'},league={id:'league',manager:true},members=[{id:'a',label:'Team 1',roster:['allen']},{id:'b',label:'Team 2',roster:['jackson']}],players=[{id:'allen',name:'<script>untrusted</script>',pos:'QB'},{id:'jackson',name:'Second player',pos:'QB'}];
+let season=null;
+global.fetch=async path=>{
+ let data;
+ if(path.endsWith('/catalog'))data={players:[],sources:[]};
+ else if(path.includes('/workspace?'))data={members,roster:['allen'],catalog:{allen:'QB',jackson:'QB'},slots:{QB:['QB']},lineup:[],lock:null,trades:[],activity:[],blocked:[]};
+ else if(path.endsWith('/draft-state'))data={draft:{status:'ACTIVE',picks:[],teams:['a','b'],rounds:1,clock:90,revision:1,deadline:Date.now()+90000},queue:[]};
+ else if(path.endsWith('/season'))data=season;
+ else if(path.endsWith('/waiver-deadline'))data={deadline:null};
+ else if(path.endsWith('/notifications'))data={enabled:true,items:[{id:1,kind:'trade.offer',league:'league',detail:{player:'<script>bad</script>'},created:0,seen:0}]};
+ else if(path.endsWith('/board-notes')||path.endsWith('/reports')||path.endsWith('/watchlist'))data=[];
+ else if(path.endsWith('/auth/me'))data={user:null,emailDelivery:false};
+ else if(path.endsWith('/mfa/status'))data={enabled:false,configured:false,emailDelivery:false};
+ else throw Error('Unexpected render request '+path);
+ return {ok:true,json:async()=>structuredClone(data)};
+};
+try{
+ const {enginePanel}=await import('./dist/league-engine.js'),{leagueWorkspace}=await import('./dist/league-workspace.js'),{accountSecurity}=await import('./dist/account-security.js');
+ const html=await leagueWorkspace(league,user,players);assert.ok(html.includes('data-workspace="lineup"'));assert.ok(html.includes('data-engine-form="draft-pick"'));assert.ok(html.includes('data-engine-form="season-create"'));assert.ok(html.includes('&lt;script&gt;untrusted&lt;/script&gt;'));assert.ok(!html.includes('<script>'));assert.equal((html.match(/<form\b/g)||[]).length,(html.match(/<\/form>/g)||[]).length);
+ season={year:2026,weeks:1,archived:0,playoffs:0,champion:null,recordBook:{highestTeamScore:null},standings:[{owner:'a',wins:0,losses:0,ties:0,pointsFor:0,pointsAgainst:0}],schedule:[{week:1,home:'a',away:'b',homeScore:null,awayScore:null,stage:'REGULAR'}],history:[],imports:[]};
+ const seasonHtml=await enginePanel(league,user,players,members);assert.ok(seasonHtml.includes('Unavailable / Unavailable'));assert.ok(seasonHtml.includes('data-engine-form="stat-import"'));assert.ok(seasonHtml.includes('data-engine-action="season-export"'));
+ const security=await accountSecurity(user);assert.ok(security.includes('data-security="change-password"'));assert.ok(security.includes('data-security="mfa/start"'));assert.ok(security.includes('disabled'));assert.ok((await accountSecurity(null)).includes('Email delivery is not connected'));
+ console.log('PASS: actual UI module rendering, shared-draft/native-season/account branches, form balance, unavailable scores and escaped untrusted labels/notification details. No visual/browser verification.');
+}finally{global.setInterval=interval;}

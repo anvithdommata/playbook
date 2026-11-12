@@ -1,0 +1,35 @@
+# Yahoo collector integration — 2026-10-29
+
+Implemented in `prototype/scripts/collect-yahoo.mjs`, `prototype/backend/live-automation.mjs`, new `prototype/scripts/check-yahoo-integration.mjs`, and the explicitly authorized sibling `yahoo_source_adapter.py`, `test_yahoo_source_adapter.py`, and `communication/yahoo-adapter-20261029/` artifacts. Other writers' frontend, ESPN research, model logic, forecast artifacts and default pointers were untouched. Process inspection found no running Yahoo collector or Python job; no recurring process was launched.
+
+## Real authenticated inspection
+
+T3 `preview_status` reported no tab; `preview_open` successfully opened Yahoo with the existing login. No fallback browser or login request was needed. Read only the Players list and Scoring & Settings. Followed Next 25 once through the complete selected population: five pages (25, 25, 25, 25, 12), 112 distinct Yahoo player IDs. Closed the inspection tab afterward. No roster, watch, trade or other account mutation was performed.
+
+Selected status `T` means All Taken Players **in this Yahoo league**, `pos=O` means offense, and `stat1=S_W_8` selected Week 8 actuals for the 2026 season. This is not a projection or an all-player population. Last rendered observation: `2026-10-29T23:13:05.870Z`. Per-page observations are retained privately. Source issuance and exact sweep start were unavailable and remain null in the manual audit snapshot. Capture/observation is never substituted for issuance.
+
+Observed table has two header rows. The lower row has 25 columns; `Fan Pts` is zero-based column 7. The displayed sort glyph is a private-use Unicode character removed from header labels. Upper grouped headings are retained separately, rather than flattened into cell indexes. Repeated Yds/TD labels are legitimate grouped stat columns. The audited leaf layout is saved in the sibling `audited-contract.json`. Public player links expose exact Yahoo IDs through `https://sports.yahoo.com/nfl/players/<id>`. Inspected rows expose no shared Sleeper/GSIS/ESPN link IDs. Collector output retains only public identity links; action URLs, crumbs and Yahoo roster-owner cells are excluded.
+
+Scoring was read at `2026-10-29T23:12:41.282Z`: passing 25 yards/point, pass TD 4, INT -2, rush/receive 10 yards/point, rush/receive TD 6, reception 1, return TD 6, two-point 2, lost fumble -2 and offensive fumble return TD 6, fractional and negative points enabled. This is an attributed league-specific offense reference, not a claim of exact model scoring equivalence. In particular the model's documented offensive fumble-recovery TD treatment differs. No numerical conversion is performed.
+
+## Actual usable coverage
+
+All 112 displayed point cells were `–`; **zero numeric provider reference values** are currently available. Missing cells are not zero. The existing ignored Sleeper cache exposes explicit `yahoo_id` mappings for 30 of these rows; 82 have no mapping in that cache. The adapter constructs crosswalk evidence from those exact fields, recording the cache's own observation time and content hash. It never joins names, invents IDs or presents a cache observation as a fresh roster verification. Catalog team/position conflicts and duplicate identities continue to fail closed.
+
+All 840 app catalog records survive adaptation. This capture yields referenceReady=0, modelReady=0, 30 POINTS_MISSING_OR_INVALID and 810 YAHOO_CROSSWALK_MISSING catalog records. The 82 unmatched Yahoo rows also survive in `sourceRows`. These source-population and catalog-population counts have different denominators. Sanitized counts/hashes are in sibling `live-coverage.json`; private snapshots and derived packs are ignored under `prototype/data/`. No private league identities, raw HTML or cookies are included in this report or the communication packet.
+
+## Implemented behavior
+
+Collector emits leaf headers, grouped header evidence, public Yahoo identity evidence, selected filter values, per-page offset/count/time, weekly actual context, missing issuance and explicit pagination completeness. It rejects unsupported horizons, rendered scope drift, duplicate rows, nonadvancing pagination, changed team scope, missing Next href and page-limit truncation. Login detection stops collection. Existing collector locking remains in place.
+
+`--capture-once` permits one sweep outside a game window; it exits even if `--run` is also supplied. Normal recurring collection remains gated by the existing game window. Neither mode was launched during this task; the real capture used the authenticated T3 browser. Its login is not transferable to the dedicated Playwright profile.
+
+Set server-owned `YAHOO_AUDITED_CONTRACT` to the absolute audited manifest path to enable collector-to-adapter output. After a successful capture, the script checks manifest season/week/kind/horizon/header equality and invokes the sibling stdlib adapter with the read-only catalog, captured snapshot, existing Sleeper cache and capture cutoff, then atomically writes ignored `data/yahoo-reference.json`. Without the variable, collection remains capture-only. The supplied Week 8 manifest must not be relabeled for another week without verification. No UI/current-model consumer is claimed.
+
+Actuals/history no longer require unknown issuance or per-game kickoff merely to serve timestamped weekly provider reference scores. Pregame projections still require issuance, start time, cutoff-before-kickoff and exact game context. Unknown issuance remains null; actuals make no finality claim and never populate Playbook predictions. Every modelReady remains false. The adapter rejects mismatched emitted capture context and retains unjoined source rows.
+
+## Checks and remaining blockers
+
+Passed `node prototype/scripts/check-yahoo-integration.mjs`: real Chromium DOM extraction using the audited lower-row layout and synthetic player data, two-page completion, truncation, wrong horizon, changed pagination scope, missing href, collector JSON -> Python adapter, exact zero, missing points, absent crosswalk and context mismatch. Every fixture network request was intercepted. Passed all six sibling `python -m unittest test_yahoo_source_adapter -v` tests and Node syntax checks for both changed modules. The real private snapshot also passed through the CLI with explicit cached ID mapping; sanitized live coverage is recorded separately from fixtures.
+
+Remaining reference blockers: the captured actual point cells contain no numbers, and 82 source rows lack an explicit cached shared ID. No name fallback is permitted. Future schema/settings changes require another audit; no additional sweep was run to search for scores. Remaining inference blockers: no model feature/inference contract or current matching forecast/game population is connected. This is not fixed by provider reference readiness. Continuous collection, dedicated-profile authentication, optional collector subprocess launch against live Yahoo, frontend consumption and in-game estimates were not validated end to end. No paid API, training, commit, push or deployment occurred.

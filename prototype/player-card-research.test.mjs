@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {cardResearchView,cardDefaultGroup} from './dist/player-card-research.js';
+const p={id:'sl_1',name:'Player',pos:'RB',team:'CAR'},game={id:'g',state:'in',period:3,clock:'15:00',kickoff:'2026-10-30T00:00:00Z',teams:[{team:'CAR'}]};
+const feed={provider:'ESPN schedule/news; Sleeper PPR stats/projections (unofficial endpoints)',season:2026,week:8,retrievedAt:'2026-10-30T01:00:00Z',identities:[{id:p.id,sleeperId:'1',position:'RB',team:'CAR'}],games:[game],actuals:[{id:'1',team:'CAR',position:'RB',season:2026,week:8,points:0}],projections:[{id:'1',team:'CAR',position:'RB',season:2026,week:8,points:20}]};
+let value=cardResearchView(null,feed,p,[p],2026,8);assert.equal(value.actual,0);assert.equal(value.baseline,20);assert.equal(value.estimate,10);
+value=cardResearchView({player:{...p,number:5},current:{actual:0,baseline:0,stats:{rushYards:0},game},history:[{week:1,points:0}],metrics:{seasonPoints:0}},null,p,[p],2026,8);
+assert.equal(value.player.number,5);assert.equal(value.actual,0);assert.equal(value.estimate,0);assert.equal(value.history[0].points,0);assert.equal(value.metrics.seasonPoints,0);
+assert.equal(cardResearchView(null,{...feed,week:7},p,[p],2026,8).actual,null);
+assert.equal(cardDefaultGroup('QB'),'Passing');assert.equal(cardDefaultGroup('WR'),'Receiving');
+console.log('PASS player-card exact identity/week, zero stats, metadata, history, live formula and position groups');

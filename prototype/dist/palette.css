@@ -1,0 +1,107 @@
+/* Playbook palette: Navy #14213D, Cream #F4EDE0, Coral #FF6B5B.
+   Used the way the reference uses them: navy is the ground, cream is the type and the light
+   ground, coral is the one accent (primary action, active marker, small highlights) plus a warm
+   glow behind fluted glass. Coral never carries body text: on coral fills the ink is navy,
+   which keeps contrast above 4.5:1 (white on coral would be about 2.7:1).
+   Loaded last; only tokens and a few surfaces are changed here. */
+
+html[data-theme=dark]{
+ --navy:#14213D;--cream:#F4EDE0;--coral:#FF6B5B;
+ --bg:#14213D;--surface:#172645;--panel:#1A2A4B;--panel2:#213355;--panel3:#2A3E63;
+ --line:rgb(244 237 224/.10);--line-strong:rgb(244 237 224/.20);--border:var(--line);
+ --text:#F4EDE0;--muted:#BDB9B2;--faint:#9A9A9E;
+ --accent:#FF6B5B;--accent-ink:#14213D;--accent-tint:rgb(255 107 91/.14);
+ --pill-bg:#FF6B5B;--pill-fg:#14213D;--chip-bg:#22345A;
+ --tex-ink:rgb(244 237 224/.05);--tex-ink-strong:rgb(244 237 224/.09);--tex-field:#1D3A4A;
+ --focus:#FF8E80;
+ --ok:#5CC596;--green:#5CC596;--warn:#F2B45A;--orange:#F2B45A;--bad:#F0605D;--red:#F0605D;
+ --glass:rgb(244 237 224/.07);--glass-line:rgb(244 237 224/.16);
+ color-scheme:dark;
+}
+html[data-theme=light]{
+ --navy:#14213D;--cream:#F4EDE0;--coral:#FF6B5B;
+ --bg:#F4EDE0;--surface:#EEE5D5;--panel:#FBF7F0;--panel2:#F0E8DA;--panel3:#E5DAC7;
+ --line:rgb(20 33 61/.11);--line-strong:rgb(20 33 61/.22);--border:var(--line);
+ --text:#14213D;--muted:#46516B;--faint:#5F6880;
+ /* fills stay coral; coral used as text on cream is darkened to stay readable */
+ --accent:#FF6B5B;--accent-ink:#14213D;--accent-tint:rgb(255 107 91/.16);--accent-text:#B8392A;
+ --pill-bg:#14213D;--pill-fg:#F4EDE0;--chip-bg:#E9DFCD;
+ --tex-ink:rgb(20 33 61/.05);--tex-ink-strong:rgb(20 33 61/.09);--tex-field:#E3DCC4;
+ --focus:#B8392A;
+ --ok:#1E7A50;--green:#1E7A50;--warn:#9A5B00;--orange:#9A5B00;--bad:#B8392A;--red:#B8392A;
+ --glass:rgb(255 255 255/.55);--glass-line:rgb(20 33 61/.12);
+ color-scheme:light;
+}
+html[data-theme=dark]{--accent-text:#FF8E80}
+
+/* Primary actions: coral pill with navy ink in dark; navy pill with cream ink on cream. */
+html[data-theme] :is(.button.primary,.home-cta,.pb-btn-primary){background:var(--pill-bg)!important;color:var(--pill-fg)!important;border-color:transparent!important}
+html[data-theme=light] .ld-hero :is(.button.primary,.pb-btn-primary){background:var(--coral)!important;color:var(--navy)!important}
+
+/* Coral as text only where it is a small marker, using the readable variant. */
+html[data-theme] :is(.ob-diagram,.ob-burst i){color:var(--accent-text)}
+html[data-theme] .m-tabbar a.is-current{color:var(--text);background:var(--accent-tint)}
+html[data-theme] .m-tabbar a.is-current::after{content:"";position:absolute;left:50%;bottom:5px;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:var(--coral)}
+html[data-theme] .m-tabbar a{position:relative}
+html[data-theme=light] .availability.available{color:var(--ok)!important}
+
+/* Active marker in segmented groups and the desktop taskbar: a small coral dot, like the reference's top nav. */
+html[data-theme] :is(.op-seg,.tabs,.pb-seg) :is([aria-pressed="true"],[aria-selected="true"],.active)::before{content:"";display:inline-block;width:5px;height:5px;margin-right:6px;border-radius:50%;background:var(--coral);vertical-align:middle;transform:translateY(-1px)}
+html[data-theme] [data-taskbar-group][open]>summary,html[data-theme] .taskbar a[aria-current="page"]{box-shadow:inset 0 -2px 0 var(--coral)}
+
+/* Fluted glass: vertical reeds over a navy field with a soft coral glow, as in the reference hero. */
+html[data-theme] .ld-hero{background:var(--bg)}
+html[data-theme] .ld-hero-bg{background:
+ radial-gradient(60% 55% at 72% 58%,rgb(255 107 91/.42),transparent 70%),
+ radial-gradient(45% 50% at 22% 30%,rgb(244 237 224/.10),transparent 70%),
+ linear-gradient(180deg,#1B2B4D 0%,#14213D 70%)}
+html[data-theme] .ld-hero-bg::after{content:"";position:absolute;inset:0;pointer-events:none;
+ background:repeating-linear-gradient(90deg,rgb(255 255 255/.07) 0 1px,transparent 1px 7px,rgb(0 0 0/.10) 7px 8px,transparent 8px 14px);
+ mix-blend-mode:soft-light}
+html[data-theme=light] .ld-hero-bg{background:
+ radial-gradient(60% 55% at 72% 58%,rgb(255 107 91/.30),transparent 70%),
+ linear-gradient(180deg,#F7F1E6 0%,#F4EDE0 70%)}
+html[data-theme=light] .ld-hero-bg::after{background:repeating-linear-gradient(90deg,rgb(20 33 61/.05) 0 1px,transparent 1px 7px,rgb(255 255 255/.25) 7px 8px,transparent 8px 14px);mix-blend-mode:normal}
+@media (prefers-reduced-transparency:reduce){html[data-theme] .ld-hero-bg::after{display:none}}
+
+/* Glass cards: the phone preview and the matchup scoreboard sit on the field like the reference's booking card. */
+html[data-theme] :is(.op-phone,.op-scoreboard){background:var(--glass)!important;border:1px solid var(--glass-line)!important;backdrop-filter:blur(18px) saturate(1.2);-webkit-backdrop-filter:blur(18px) saturate(1.2)}
+html[data-theme] .op-scoreboard{background:
+ radial-gradient(70% 90% at 85% 100%,rgb(255 107 91/.20),transparent 70%),var(--panel)!important}
+
+/* Feature strip along the bottom of the landing hero. */
+.ld-strip{list-style:none;margin:var(--s-12) 0 0;padding:var(--s-5) 0 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s-4);border-top:1px solid var(--line-strong)}
+.ld-strip li{position:relative;display:grid;gap:var(--s-2);font-size:var(--fs-small);line-height:1.35;color:var(--muted)}
+.ld-strip li::before{content:"";position:absolute;left:0;right:var(--s-4);top:calc(-1 * var(--s-5) - 1px);height:2px;background:transparent}
+.ld-strip li:first-child{color:var(--accent-text)}
+.ld-strip li:first-child::before{background:var(--coral)}
+.ld-strip svg{width:18px;height:18px}
+@media (max-width:760px){.ld-strip{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:var(--s-6)}.ld-strip li::before{display:none}}
+
+/* Highlights that use coral as a fill (small badges like the reference's "Save 20%"). */
+html[data-theme] :is(.op-count,.pb-badge-accent){background:var(--coral);color:var(--navy)}
+
+/* Labels follow the reference nav pill: glass background, cream text, coral dot.
+   Coral fills are kept for the main action and small highlights. */
+html[data-theme] :is(.op-eyebrow,.eyebrow,.platform-heading>span,.nfl-page-heading .demo-tag,.heading-actions .demo-tag){background:var(--glass);color:var(--text);box-shadow:inset 0 0 0 1px var(--glass-line)}
+html[data-theme] :is(.op-eyebrow,.eyebrow,.platform-heading>span,.nfl-page-heading .demo-tag,.heading-actions .demo-tag)::before{background:var(--coral);opacity:1}
+/* The assistant opener is a secondary action; one coral button per screen is enough. */
+html[data-theme] .assistant-trigger{background:var(--glass)!important;color:var(--text)!important;box-shadow:inset 0 0 0 1px var(--glass-line)!important}
+
+/* Trending card polish */
+html .pb-trending{padding:var(--s-6)}
+html .pb-trend-head{justify-items:start}
+html .pb-trend-col .player-name{all:unset;cursor:pointer;font:inherit;color:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html .pb-trend-col .player-name:hover{text-decoration:underline}
+html .pb-trend-col .player-name:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:4px}
+@media (max-width:600px){html .pb-trending{padding:var(--s-4)}}
+
+/* Charts: coral for the main series, soft cream/navy for the reference series. The player card keeps its team colors. */
+html[data-theme=dark]{--chart-line-primary:#FF6B5B;--chart-line-secondary:rgb(244 237 224/.55)}
+html[data-theme=light]{--chart-line-primary:#E8574A;--chart-line-secondary:rgb(20 33 61/.45)}
+
+/* Assistant chat bubbles on the palette (replaces an older purple-black theme). */
+html[data-theme] #drawer-root .chat-message{background:var(--panel2);color:var(--text);font-size:var(--fs-small);line-height:1.6;border-radius:var(--r-md)}
+html[data-theme] #drawer-root .chat-message.user{background:var(--accent-tint);color:var(--text)}
+html[data-theme] #drawer-root .chat-message :is(.assistant-chart,.assistant-actions,.assistant-meta,.decision-card){white-space:normal}
+html[data-theme] #drawer-root .chat-message .assistant-action,html[data-theme] #drawer-root .chat-message .assistant-chart{background:var(--panel)}

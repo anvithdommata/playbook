@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {startAssistantTrace} from './backend/assistant-tracing.mjs';
+const requests=[];
+const client={createRun:async run=>{requests.push(structuredClone(run));},updateRun:async(id,run)=>{requests.push(structuredClone(run));}};
+assert.equal(await startAssistantTrace({tracingEnabled:false},{},{client}),null);
+const trace=await startAssistantTrace({tracingEnabled:true,model:'gemini-3.8-flash',thinking:'low'}, {task:'compare',promptVersion:'test-v1',questionChars:20,evidenceChars:50,hasLeague:true,tools:['get_player_projections'],question:'private question',evidence:'private roster',apiKey:'private-key',email:'private@example.test'},{client});
+assert.ok(trace?.id);await trace.finish({status:'error',statusCode:503,error:'private raw error',answer:'private answer'});
+assert.ok(requests.length>=2);const serialized=JSON.stringify(requests);
+for(const value of ['private question','private roster','private-key','private@example.test','private raw error','private answer'])assert.ok(!serialized.includes(value));
+assert.ok(serialized.includes('metadata-only'));assert.ok(serialized.includes('503'));
+const broken={createRun:async()=>{throw Error('private network failure');}};
+assert.equal(await startAssistantTrace({tracingEnabled:true,model:'test'}, {task:'compare'},{client:broken}),null);
+console.log('PASS: explicit LangSmith traces omit question/evidence/credentials/raw errors/answers and fail open on tracing failure. No external requests.');
