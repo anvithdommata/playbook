@@ -223,9 +223,9 @@
   },
   {
     "registry": "chart-animation",
-    "url": "https://ui.bklit.com/r/chart-animation.json",
+    "url": "https://bklit.com/r/chart-animation.json",
     "path": "charts/animation.ts",
-    "sha256": "bd91d889c06e719f74069ee7141cf69a51e4f238e6b37f762399d239f1ea4521"
+    "sha256": "98dcb7a51aff0ae367b93723f339e4f94dbc70ac69c4b3312e15c22f1ed25ffe"
   },
   {
     "registry": "chart-animation",
@@ -610,5 +610,35 @@
     "url": "https://ui.bklit.com/r/bar-chart.json",
     "path": "charts/bar-chart-loading.tsx",
     "sha256": "1308a679f6185d8916f659291c9c14a5d675ec197e03fbdab0cbdb0583c03b82"
+  },
+  {
+    "url": "https://bklit.com/r/radar-chart.json",
+    "path": "charts/radar-chart.tsx",
+    "sha256": "3c2ce37659d81c726966c97737bbd066261e75e8ca67d738ce10073abb0c8046"
+  },
+  {
+    "url": "https://bklit.com/r/radar-chart.json",
+    "path": "charts/radar-context.tsx",
+    "sha256": "bca47f7ad7a7cd2ee00bb9c6905d584054e2144998e1442d4918cb5869adab5e"
+  },
+  {
+    "url": "https://bklit.com/r/radar-chart.json",
+    "path": "charts/radar-area.tsx",
+    "sha256": "50a4473557e05450fdbd977d407df1e34a127ab5d5c21d571d0b6cf278cbf2d7"
+  },
+  {
+    "url": "https://bklit.com/r/radar-chart.json",
+    "path": "charts/radar-axis.tsx",
+    "sha256": "33f2012381a6433407167f2e5d4b285f1a2a63b8eab3c3f29e0e0a9ea272b8e7"
+  },
+  {
+    "url": "https://bklit.com/r/radar-chart.json",
+    "path": "charts/radar-grid.tsx",
+    "sha256": "3ff79c746eab6c4d032ae97ad192455083ceaaaa025f29a810da1b48e1469526"
+  },
+  {
+    "url": "https://bklit.com/r/radar-chart.json",
+    "path": "charts/radar-labels.tsx",
+    "sha256": "2ee281d97f34508658d09e961404555b32390feda79d4e3f7449025d4c87bbf6"
   }
 ]

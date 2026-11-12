@@ -72,22 +72,46 @@ export function summarizeResearch(pack){
   receivingYardsPerGame:per('receiveYards'),yardsPerTarget:ratio('receiveYards','targets'),
   touchesPerGame:g&&(has('rushAttempts')||has('receptions'))?r((sum('rushAttempts')+sum('receptions'))/g):null,
   totalTouchdowns:g?sum('rushTD')+sum('receiveTD')+sum('passTD'):null,offensiveSnapsPerGame:per('offensiveSnaps'),pprPerSnap:ratio('pts_ppr','offensiveSnaps',2),
+  weekly:games.map(h=>({week:h.week,points:r(h.points),kickoff:h.kickoff||null})),
   injury:p.injury||null,bye:p.bye??null,source:'Sleeper weekly stats via Playbook player research',asOf:pack.asOf||null};
  out.pprPerSnap=has('offensiveSnaps')&&sum('offensiveSnaps')>0?r(ppr.reduce((a,b)=>a+b,0)/sum('offensiveSnaps'),2):null;
  if(has('passAttempts')&&sum('passAttempts')>0)Object.assign(out,{passYardsPerGame:per('passYards'),passTouchdowns:sum('passTD'),interceptions:sum('interceptions'),completionPct:ratio('passCompletions','passAttempts',3)!==null?r(sum('passCompletions')/sum('passAttempts')*100,1):null,yardsPerAttempt:ratio('passYards','passAttempts')});
  return out;
 }
+// Radar: each metric scaled 0–100 against the best value among the players shown, so different
+// units share one shape. Metrics missing for any player are left off and listed.
+function radarChart(list){
+ const defs=[['pprPerGame','PPR/gm'],['last3PprPerGame','Last 3'],['touchesPerGame','Touches'],['targetsPerGame','Targets'],['catchRate','Catch %'],['yardsPerCarry','Yds/carry'],['yardsPerTarget','Yds/tgt'],['totalTouchdowns','TDs']];
+ const usable=defs.filter(([k])=>list.every(p=>Number.isFinite(p[k])));
+ const metrics=usable.filter(([k])=>list.some(p=>p[k]>0)).map(([key,label])=>({key,label}));
+ if(metrics.length<3)return null;
+ const max=Object.fromEntries(metrics.map(m=>[m.key,Math.max(...list.map(p=>p[m.key]))]));
+ return {type:'radar',title:`${list.map(p=>shortName(p.name)).join(' vs ')} · stat profile`,
+  values:{metrics,series:list.map(p=>({label:p.name,values:Object.fromEntries(metrics.map(m=>[m.key,max[m.key]>0?Math.round(p[m.key]/max[m.key]*100):0])),raw:Object.fromEntries(metrics.map(m=>[m.key,String(p[m.key])+(m.key==='catchRate'?'%':'')]))})),
+   context:'Each spoke is scaled to the best value shown (100 = best). Sleeper weekly stats, completed games only.'},
+  missing:defs.filter(d=>!usable.includes(d)).map(([,l])=>l)};
+}
+// Weekly PPR line for two players over the weeks both played.
+function weeklyChart(a,b){
+ const bw=new Map((b.weekly||[]).map(w=>[w.week,w]));
+ const points=(a.weekly||[]).filter(w=>bw.has(w.week)&&Number.isFinite(w.points)&&Number.isFinite(bw.get(w.week).points))
+  .map(w=>({label:'Wk '+w.week,date:new Date(Date.UTC(a.season||2026,8,1+7*(w.week-1))).toISOString(),model:w.points,baseline:bw.get(w.week).points}));
+ return points.length>=2?{type:'line',title:'PPR by week',points,labels:{model:a.name,baseline:b.name,context:'Full-PPR points per game, weeks both players played · Sleeper weekly stats'},missing:[]}:null;
+}
 // Head-to-head chart of rates on a similar scale (yards would dwarf everything else).
 function statsChart(a,b){
- const rows=[['PPR / game','pprPerGame'],['Last 3 PPR / game','last3PprPerGame'],['Touches / game','touchesPerGame'],['Targets / game','targetsPerGame'],['Total TDs','totalTouchdowns']];
+ // Short axis labels: the assistant drawer is narrow and long labels overlap. The title says "per game".
+ const rows=[['PPR/gm','pprPerGame'],['Last 3','last3PprPerGame'],['Touches','touchesPerGame'],['Targets','targetsPerGame'],['TDs','totalTouchdowns']];
  const points=rows.filter(([,k])=>Number.isFinite(a[k])&&Number.isFinite(b[k])).map(([label,k])=>({label,model:a[k],baseline:b[k]}));
  const missing=rows.filter(([,k])=>!(Number.isFinite(a[k])&&Number.isFinite(b[k]))).map(([label])=>label);
- return points.length?{type:'bars',title:`${a.name} vs ${b.name} · ${a.season} per-game`,points,labels:{model:a.name,baseline:b.name,context:'Sleeper weekly stats · completed games only'},missing}:null;
+ return points.length?{type:'bars',title:`${a.name} vs ${b.name} · ${a.season} per game`,points,labels:{model:a.name,baseline:b.name,context:'Per game unless noted · Last 3 = PPR per game over the last 3 games · TDs = season total · Sleeper weekly stats, completed games only'},missing}:null;
 }
 
 const REFUSAL='I can only help with fantasy football: start/sit, lineups, waivers and FAAB, trades, drafts, projections and Playbook features. Ask me something about your team.';
 
 /** Bklit bar chart spec for the drawer. Players without both values are left out and listed. */
+// Axis labels use last names ("Bijan Robinson" → "Robinson") so groups don't overlap in the drawer.
+export const shortName=name=>{const parts=String(name||'').replace(/\s+(Jr\.?|Sr\.?|II|III|IV|V)$/i,'').trim().split(/\s+/);return parts.length>1?parts.slice(1).join(' '):parts[0]||'Player'};
 // One series when baseline is '' (the chart then hides the second bar and its legend).
 function chartFor(players,{title,model='Playbook projection',baseline='Sleeper reference',context}){
  const single=!baseline,points=[],missing=[];
@@ -126,7 +150,7 @@ export function createAssistant(db,{invoke,readSnapshot=async()=>JSON.parse(awai
    const result=calculateTrade(snapshot.players,payload,source);
    if(result.error)return local(result.error+' Open Trade calculator and fill in both sides.',{mode:'needs_input'});
    const chart=chartFor([{label:'You give',a:result.givePoints},{label:'You get',a:result.receivePoints}],{title:'Saved weekly points',model:'Weekly points',baseline:'',context:`${source==='sleeper'?'Sleeper approximation':'Playbook'} · saved ${snapshot.season} week ${snapshot.week}`});
-   return local(`Hypothetical ${source==='sleeper'?'Sleeper approximation':'Playbook'} comparison — saved ${snapshot.season} Week ${snapshot.week}:\nGive: ${result.give.join(', ')} — ${result.givePoints.toFixed(2)} pts\nReceive: ${result.receive.join(', ')} — ${result.receivePoints.toFixed(2)} pts\nRaw weekly difference: ${result.difference>=0?'+':''}${result.difference.toFixed(2)} pts.\n\nThis is not a trade fairness score or a rest-of-season valuation. Multi-player totals ignore roster slots, replacement players, injuries and future weeks. No trade was offered or accepted.`,{mode:'calculation',calculation:result,chart});
+   return local(`Hypothetical ${source==='sleeper'?'Sleeper approximation':'Playbook'} comparison — saved ${snapshot.season} Week ${snapshot.week}:\nGive: ${result.give.join(', ')} — ${result.givePoints.toFixed(2)} pts\nReceive: ${result.receive.join(', ')} — ${result.receivePoints.toFixed(2)} pts\nRaw weekly difference: ${result.difference>=0?'+':''}${result.difference.toFixed(2)} pts.\n\nThis is not a trade fairness score or a rest-of-season valuation. Multi-player totals ignore roster slots, replacement players, injuries and future weeks. No trade was offered or accepted.`,{mode:'calculation',calculation:result,chart,charts:chart?[chart]:[]});
   }
   if(task==='trending'){
    try{const trends=await readTrending();return local(`${trends.stale?'Sleeper is unavailable right now, so this is the last successful fetch. ':''}Sleeper add/drop activity — last ${trends.lookbackHours} hours, fetched ${trends.retrievedAt}:\nMost added:\n${trends.adds.map(p=>`${p.name} (${p.position}): ${p.count} adds`).join('\n')}\n\nMost dropped:\n${trends.drops.map(p=>`${p.name} (${p.position}): ${p.count} drops`).join('\n')}\n\n${trends.note}`,{mode:'trending',trends})}catch{return local('Sleeper trending data is unavailable right now. I cannot infer current trends from archived predictions.',{mode:'data_unavailable'})}
@@ -155,24 +179,24 @@ export function createAssistant(db,{invoke,readSnapshot=async()=>JSON.parse(awai
    decision=task==='compare'?comparisonCard(snapshot,{...payload,playerIds:payload.playerIds??(read.players.length>=2&&read.players.slice(0,2).every(p=>snapshot.players.some(s=>s.id===p.id))?read.players.slice(0,2).map(p=>p.id):undefined)},question):null;
    if(decision&&leagueContext)decision.source.matchingLeagueWeek=native.matching;
    const compared=(read.players.length?read.players:[]).map(p=>snapshot.players.find(s=>s.id===p.id)).filter(Boolean).slice(0,6);
-   if(['compare','projections'].includes(task)&&compared.length)chart=chartFor(compared.map(p=>({label:p.name,a:p.playbook,b:p.sleeper})),{title:'Saved weekly projections',context:`PPR · saved ${snapshot.season} week ${snapshot.week} · archived, not live`});
+   if(['compare','projections'].includes(task)&&compared.length)chart=chartFor(compared.map(p=>({label:shortName(p.name),a:p.playbook,b:p.sleeper})),{title:'Saved weekly projections',context:`PPR · saved ${snapshot.season} week ${snapshot.week} · archived, not live`});
    if((task==='roster'||task==='manage')&&leagueContext){
     const comparisons=JSON.parse(await native.lineupTool.invoke({}));toolResults.push({name:'compare_eligible_lineups',result:comparisons});
     const best=comparisons.swaps?.find(s=>s.delta>0);
     decision={title:'Saved lineup review',summary:`${leagueContext.lineup.length} of ${Object.keys(leagueContext.slots).length} starting slots filled. ${leagueContext.emptySlots.length} empty.`,metrics:[{label:'Roster',value:`${leagueContext.roster.length}/16`},{label:'Lock',value:leagueContext.lockState},{label:'FAAB',value:String(leagueContext.faabRemaining)}],reasons:[best?`${best.in.name} for ${best.out.name}: +${best.delta.toFixed(2)} saved points at ${best.slot}. Ask me to make the swap and I’ll prepare it for you to confirm.`:comparisons.reason||'No positive covered single-player swap found.', 'Current injuries and game status are not connected.'],source:{...native.source,rosterAsOf:new Date().toISOString(),matchingLeagueWeek:native.matching},followUp:'Review saved lineup'};
-    if(comparisons.available&&leagueContext.lineup.length){const starters=leagueContext.lineup.map(s=>({label:s.name,a:native.projection(snapshot.players.find(p=>p.id===s.id))}));chart=chartFor(starters,{title:'Your starters · saved projection',model:'Projection',baseline:'',context:`${native.source.provider} · saved week ${snapshot.week}`})}
+    if(comparisons.available&&leagueContext.lineup.length){const starters=leagueContext.lineup.map(s=>({label:shortName(s.name),a:native.projection(snapshot.players.find(p=>p.id===s.id))}));chart=chartFor(starters,{title:'Your starters · saved projection',model:'Projection',baseline:'',context:`${native.source.provider} · saved week ${snapshot.week}`})}
    }
   }
   // Real per-game stats for up to three named players (comparisons, projections, start/sit).
-  let playerStats=[];
+  let playerStats=[],charts=[];
   if(readResearch&&task!=='unclear'&&read.players.length&&['compare','projections','roster','waivers','trade_ideas','manage'].includes(task)){
    const packs=await Promise.race([readResearch(read.players.slice(0,3).map(p=>({id:p.id,name:p.name}))),new Promise(r=>setTimeout(()=>r([]),12000))]).catch(()=>[]);
    playerStats=(packs||[]).map(summarizeResearch).filter(Boolean);
-   if(playerStats.length>=2){const c=statsChart(playerStats[0],playerStats[1]);if(c)chart=c}
+   if(playerStats.length>=2){charts=[radarChart(playerStats.slice(0,3)),weeklyChart(playerStats[0],playerStats[1]),statsChart(playerStats[0],playerStats[1])].filter(Boolean);if(charts.length)chart=charts[0]}
   }
   const evidence=JSON.stringify(task==='unclear'
    ?{task,note:CLASSIFY_NOTE,leagueConnected:!!leagueContext,playerNamesInQuestion:read.players.map(p=>p.name)}
-   :{task,wantsChange:read.wantsAction,taskRules:task==='predraft'?'No ADP, season-long projections or complete draft room is connected. Only general fantasy drafting/cheat-sheet strategy is supportable; archived single-week points must not be used as predraft rankings.':'Use saved projections only at the indicated season/week. No current injury news or season-long trade values. Explain supplied deterministic results without changing numbers.',season:snapshot.season,week:snapshot.week,issuedAt:snapshot.issuedAt,status:snapshot.status,selectedSource:source,note:snapshot.note,league:leagueContext,players:rows,playerStats,toolResults,decision,chartShown:chart?{title:chart.title,series:[chart.labels.model,chart.labels.baseline].filter(Boolean),groups:chart.points.map(p=>p.label)}:null});
+   :{task,wantsChange:read.wantsAction,taskRules:task==='predraft'?'No ADP, season-long projections or complete draft room is connected. Only general fantasy drafting/cheat-sheet strategy is supportable; archived single-week points must not be used as predraft rankings.':'Use saved projections only at the indicated season/week. No current injury news or season-long trade values. Explain supplied deterministic results without changing numbers.',season:snapshot.season,week:snapshot.week,issuedAt:snapshot.issuedAt,status:snapshot.status,selectedSource:source,note:snapshot.note,league:leagueContext,players:rows,playerStats:playerStats.map(({weekly,...s})=>s),toolResults,decision,chartShown:(charts.length?charts:chart?[chart]:[]).map(c=>({type:c.type,title:c.title}))});
   if(evidence.length>24000)fail(413,'Assistant context is too large; select fewer players.');
   const day=new Date(now()).toISOString().slice(0,10),minute=Math.floor(now()/60000);
   const estimate=estimateTokens(SYSTEM,evidence,question)+config.maxOutputTokens;
@@ -216,7 +240,7 @@ export function createAssistant(db,{invoke,readSnapshot=async()=>JSON.parse(awai
    if(!reply.answer&&!reply.clarify)fail(502,`${providerLabel} returned no answer. Try a shorter question.`);
    const plan=planActions(db,user,leagueContext?{id:payload.leagueId,week:leagueContext.week,context:leagueContext}:null,reply.clarify?[]:reply.actions,{now});
    const text=[reply.answer,reply.clarify&&!reply.answer.includes(reply.clarify)?reply.clarify:'',plan.problems.length?'I couldn’t prepare everything: '+plan.problems.join(' '):''].filter(Boolean).join('\n\n');
-   return {...base,answer:text.slice(0,5000),clarify:reply.clarify,mode:own?'own_model':'gemini',decision,chart,actions:plan.proposals,toolsUsed:toolResults.map(t=>t.name),requestsRemaining:own?null:Math.max(0,config.dailyRequestLimit-db.prepare('SELECT requests FROM assistant_usage WHERE user_id=? AND day=?').get(user.id,day).requests)};
+   return {...base,answer:text.slice(0,5000),clarify:reply.clarify,mode:own?'own_model':'gemini',decision,chart,charts:charts.length?charts:chart?[chart]:[],actions:plan.proposals,toolsUsed:toolResults.map(t=>t.name),requestsRemaining:own?null:Math.max(0,config.dailyRequestLimit-db.prepare('SELECT requests FROM assistant_usage WHERE user_id=? AND day=?').get(user.id,day).requests)};
   }catch(error){
    // Server log only, so an unexpected failure is diagnosable; keys are redacted and nothing extra reaches the browser.
    if(!error.safe){const keyText=String(config?.key||'');const clean=s=>keyText?String(s).split(keyText).join('[key]'):String(s);console.error('Assistant failure:',error?.name,error?.status??error?.statusCode??'',clean(error?.message).slice(0,300),clean(error?.stack?.split(/\r?\n/)[1]||'').trim())}

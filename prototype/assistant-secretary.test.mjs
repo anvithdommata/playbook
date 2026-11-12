@@ -168,3 +168,9 @@ test('per-game stats keep missing values missing', async () => {
  assert.equal(s.gamesWithStats,2);assert.equal(s.pprPerGame,15);assert.equal(s.yardsPerCarry,4.3);assert.equal(s.catchRate,75);assert.equal(s.touchesPerGame,16.5);assert.equal(s.pprPerSnap,0.33);
  const none=summarizeResearch({season:2026,player:{name:'B'},history:[]});assert.equal(none.pprPerGame,null);assert.equal(none.yardsPerCarry,null);assert.equal(none.totalTouchdowns,null);
 });
+
+test('chart labels use last names', async () => {
+ const {shortName}=await import('./backend/assistant.mjs');
+ assert.equal(shortName('Bijan Robinson'),'Robinson');assert.equal(shortName("Ja'Marr Chase"),'Chase');
+ assert.equal(shortName('Kenneth Walker III'),'Walker');assert.equal(shortName('Amon-Ra St. Brown'),'St. Brown');assert.equal(shortName('Prince'),'Prince');
+});

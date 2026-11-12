@@ -17,13 +17,14 @@ with a Node API, SQLite, and a vanilla-JS front end.
 | Area | What's in it |
 |---|---|
 | **League engine** | Snake drafts with timers and auto-pick, FAAB waivers with contingent drops and priorities, trades with 48-hour expiry, weekly lineup locks, standings, playoffs, season archive/rollover. Every status change (draft, claim, trade, report) goes through an explicit state machine — impossible transitions are rejected with a 409. |
-| **AI assistant (analyst + secretary)** | LangChain + Gemini. Reads loose, misspelled questions ("shud i start jefferosn or gibbs wk 9"), stays fantasy-only, answers from real per-game stats with an inline chart, and can prepare lineup moves, waiver claims with FAAB bids and trade offers — shown as a **Confirm this change?** card and sent through the normal, validated league endpoints only when the user taps Confirm. |
+| **AI assistant (analyst + secretary)** | LangChain + Gemini. Reads loose, misspelled questions ("shud i start jefferosn or gibbs wk 9"), stays fantasy-only, answers from real per-game stats with Bklit visuals (radar stat profile, weekly PPR line, bars), and can prepare lineup moves, waiver claims with FAAB bids and trade offers — shown as a **Confirm this change?** card and sent through the normal, validated league endpoints only when the user taps Confirm. |
 | **Cost and abuse controls** | Per-user token budgets (1/20 of the owner's budget per rolling 5 hours and per week), reserved before each model call inside the same SQLite transaction as the rate limits; per-minute and global daily caps; one in-flight request per user; prompt-injection and off-topic screening before any tokens are spent. |
 | **Bring your own model** | Users can connect their own Gemini / OpenAI / Anthropic / OpenRouter key (or sign in with OpenRouter via OAuth PKCE). Keys are AES-256-GCM encrypted server-side and never returned to the browser. |
 | **Live data** | ESPN scoreboard and news, Sleeper projections/stats/trending, with a shared cache that serves the last good data (clearly marked stale) when a provider fails. Missing values are shown as missing — never as zero. |
 | **Front end** | Mobile-first UI with a bottom tab bar, bottom-sheet player cards (drag to dismiss), a Duolingo-style league setup, Airbnb-style player search and filters, Bklit charts, light/dark themes, reduced-motion support. |
 
 <p>
+  <img src="docs/screenshots/assistant-radar.png" width="260" alt="Assistant radar chart comparing two players">
   <img src="docs/screenshots/assistant-chart.png" width="260" alt="Assistant comparing two players with a chart">
   <img src="docs/screenshots/assistant-confirm.png" width="260" alt="Assistant confirm-this-change card">
   <img src="docs/screenshots/my-team-mobile.png" width="260" alt="My Team on a phone">

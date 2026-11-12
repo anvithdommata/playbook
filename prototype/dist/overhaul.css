@@ -572,3 +572,9 @@ html .pb-seg button:focus-visible{outline:none!important;box-shadow:inset 0 0 0 
 .am-bar{height:6px;border-radius:999px;background:var(--panel3);overflow:hidden}
 .am-bar i{display:block;height:100%;border-radius:inherit;background:var(--coral,var(--accent))}
 @media (max-width:600px){#assistant-model-panel{padding:var(--s-4)}}
+
+/* Assistant radar chart: square, centred, room for spoke labels. */
+.assistant-chart.is-radar .bklit-slot{min-height:280px}
+.gl-radar-visual{width:300px;max-width:100%;height:300px;margin:0 auto;display:flex;justify-content:center}
+.gl-radar-visual svg{overflow:visible}
+.gl-chart-context{margin:var(--s-2) 0 0;font-size:var(--fs-caption);color:var(--faint)}

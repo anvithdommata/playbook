@@ -13,9 +13,13 @@ const cards=new Map();let rerender=()=>{};
 
 export function initAssistantUI(render){rerender=render}
 
+// One chart or a list of them (radar stat profile, weekly line, bars).
 export function chartSlot(chart){
- if(!chart?.points?.length)return '';
- return `<figure class="assistant-chart"><figcaption>${esc(chart.title||'Chart')}</figcaption><div class="bklit-slot" data-bklit-chart="${chart.type==='line'?'line':'bars'}" data-values="${esc(JSON.stringify(chart.points))}" data-labels="${esc(JSON.stringify(chart.labels||{}))}"></div>${chart.missing?.length?`<small>Not charted (value unavailable): ${esc(chart.missing.join(', '))}</small>`:''}</figure>`;
+ if(Array.isArray(chart))return chart.map(chartSlot).join('');
+ const radar=chart?.type==='radar';
+ if(!(radar?chart.values?.series?.length:chart?.points?.length))return '';
+ const type=radar?'radar':chart.type==='line'?'line':'bars';
+ return `<figure class="assistant-chart is-${type}"><figcaption>${esc(chart.title||'Chart')}</figcaption><div class="bklit-slot" data-bklit-chart="${type}" data-values="${esc(JSON.stringify(radar?chart.values:chart.points))}" data-labels="${esc(JSON.stringify(chart.labels||{}))}"></div>${chart.missing?.length?`<small>Not charted (value unavailable): ${esc(chart.missing.join(', '))}</small>`:''}</figure>`;
 }
 
 export function actionCards(actions){

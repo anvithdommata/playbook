@@ -11,6 +11,11 @@ import { Grid } from './vendor/bklit/charts/grid';
 import { XAxis } from './vendor/bklit/charts/x-axis';
 import { BarXAxis } from './vendor/bklit/charts/bar-x-axis';
 import { ChartTooltip } from './vendor/bklit/charts/tooltip';
+import { RadarChart } from './vendor/bklit/charts/radar-chart';
+import { RadarGrid } from './vendor/bklit/charts/radar-grid';
+import { RadarAxis } from './vendor/bklit/charts/radar-axis';
+import { RadarLabels } from './vendor/bklit/charts/radar-labels';
+import { RadarArea } from './vendor/bklit/charts/radar-area';
 import './workspace-motion';
 
 type Point = { label: string; model: number; baseline: number; date?: string };
@@ -55,6 +60,27 @@ function Graphic({ type, points, labels }: { type: string; points: Point[]; labe
   </MotionConfig>;
 }
 
+// Radar (spider) chart: each metric is scaled 0–100 against the best value shown, so stats with
+// different units sit on one shape. The table under it keeps the real numbers.
+type RadarSpec = { metrics: { key: string; label: string }[]; series: { label: string; values: Record<string, number>; raw: Record<string, string> }[]; context?: string };
+function RadarGraphic({ spec }: { spec: RadarSpec }) {
+  const reduce = useReducedMotion();
+  const colors = ['var(--chart-line-primary)', 'var(--chart-line-secondary)', 'var(--chart-line-tertiary, #8ab4f8)'];
+  const data = spec.series.map((s, i) => ({ label: s.label, color: colors[i % colors.length], values: s.values }));
+  return <MotionConfig reducedMotion="user">
+    <div className="chart-series-key">{spec.series.map((s, i) => <span key={s.label}><i style={{ background: colors[i % colors.length] }} />{s.label}</span>)}</div>
+    <div className="gl-chart-visual gl-radar-visual" aria-hidden="true">
+      <RadarChart data={data} metrics={spec.metrics} size={300} levels={4} margin={46} animate={!reduce}>
+        <RadarGrid />
+        <RadarAxis />
+        <RadarLabels fontSize={11} />
+        {data.map((_, i) => <RadarArea key={i} index={i} showPoints showStroke />)}
+      </RadarChart>
+    </div>
+    <details className="gl-chart-data"><summary>View chart values <span>↓</span></summary><div className="table-scroll"><table><caption className="sr-only">{spec.context || 'Player comparison'}</caption><thead><tr><th scope="col">Metric</th>{spec.series.map(s => <th scope="col" className="number" key={s.label}>{s.label}</th>)}</tr></thead><tbody>{spec.metrics.map(m => <tr key={m.key}><th scope="row">{m.label}</th>{spec.series.map(s => <td className="number" key={s.label}>{s.raw[m.key] ?? '—'}</td>)}</tr>)}</tbody></table></div>{spec.context ? <p className="gl-chart-context">{spec.context}</p> : null}</details>
+  </MotionConfig>;
+}
+
 class ChartBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
@@ -66,9 +92,11 @@ function mountCharts() {
   for (const [node, root] of roots) if (!node.isConnected) { root.unmount(); roots.delete(node); }
   for (const node of document.querySelectorAll<HTMLElement>('[data-bklit-chart]')) {
     if (roots.has(node)) continue;
-    const points = JSON.parse(node.dataset.values || '[]') as Point[];
     const root = createRoot(node);
     roots.set(node, root);
+    if (node.dataset.bklitChart === 'radar') { root.render(<ChartBoundary><RadarGraphic spec={JSON.parse(node.dataset.values || '{}') as RadarSpec} /></ChartBoundary>); continue; }
+    // Line charts plot over time; JSON carries dates as strings.
+    const points = (JSON.parse(node.dataset.values || '[]') as Point[]).map(p => (typeof p.date === 'string' ? { ...p, date: new Date(p.date) as unknown as string } : p));
     const labels = {...defaultLabels, ...JSON.parse(node.dataset.labels || '{}')} as Labels;
     root.render(<ChartBoundary><Graphic type={node.dataset.bklitChart || 'bars'} points={points} labels={labels} /></ChartBoundary>);
   }
