@@ -6,8 +6,6 @@
 export const FIVE_HOURS=5*3600000,WEEK=7*86400000;
 
 export function createTokenBudget(db,{now=()=>Date.now()}={}){
- db.exec('CREATE TABLE IF NOT EXISTS assistant_token_events(id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,at INTEGER NOT NULL,tokens INTEGER NOT NULL,byo INTEGER NOT NULL DEFAULT 0,settled INTEGER NOT NULL DEFAULT 0)');
- db.exec('CREATE INDEX IF NOT EXISTS assistant_token_events_user_at ON assistant_token_events(user_id,at)');
  const sum=(user,since)=>db.prepare('SELECT COALESCE(SUM(tokens),0) n FROM assistant_token_events WHERE user_id=? AND byo=0 AND at>?').get(user,since).n;
  const oldest=(user,since)=>db.prepare('SELECT MIN(at) t FROM assistant_token_events WHERE user_id=? AND byo=0 AND at>?').get(user,since).t;
  const caps=c=>({fiveHour:Math.floor(c.ownerTokens5h/c.userShare),week:Math.floor(c.ownerTokensWeek/c.userShare)});

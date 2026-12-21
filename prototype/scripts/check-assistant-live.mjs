@@ -11,7 +11,7 @@ const origin=`http://127.0.0.1:${server.address().port}`;
 api=createApi(db,{origin});
 const token=randomBytes(32).toString('hex');
 db.prepare('INSERT INTO users(id,email,password,verified,created) VALUES(?,?,?,1,?)').run('live-smoke','smoke@example.invalid','not-a-password',Date.now());
-db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),'live-smoke',Date.now()+120000);
+db.prepare('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),'live-smoke',Date.now()+120000);
 try{
  const start=Date.now();
  const response=await fetch(origin+'/api/assistant',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'pb_session='+token},body:JSON.stringify({question:'Explain the saved Playbook fantasy projections. State that they are archived.',task:'projections'}),signal:AbortSignal.timeout(55000)});

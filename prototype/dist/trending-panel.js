@@ -5,6 +5,7 @@
 // current workspace; otherwise it is plain text.
 import {players,esc} from './app.js';
 import {machine} from './state-machine.js';
+import {afterRender,contentChanged} from './render-hooks.js';
 
 const SLOT='[data-trending-slot]';
 // idle ─load─▶ loading ─▶ ready | failed; ready ─load─▶ loading after five minutes; failed ─load─▶ loading on Retry.
@@ -20,11 +21,11 @@ function row(p,i,kind){
 function list(title,rows,kind){return `<div class="pb-trend-col"><h3>${title}</h3>${rows.length?`<ol>${rows.slice(0,8).map((p,i)=>row(p,i,kind)).join('')}</ol>`:'<p class="source-note">Sleeper returned no players.</p>'}</div>`}
 function html(){
  const head='<div class="pb-trend-head"><span class="eyebrow">Last 24 hours</span><h2>Trending on Sleeper</h2></div>';
- if(feed.is('idle','loading')&&!data)return head+'<div class="op-skel" style="height:120px;border-radius:14px"></div>';
+ if(feed.is('idle','loading')&&!data)return head+'<p class="pb-shimmer-wrap"><span class="pb-shimmer-text">Loading Sleeper trends…</span></p>';
  if(feed.is('failed')&&!data)return head+'<p class="source-note">Sleeper trending data is unavailable right now. Nothing is shown in its place.</p><button type="button" class="button small" data-trending-retry>Retry</button>';
  return head+`<div class="pb-trend-grid">${list('Most added',data.adds,'add')}${list('Most dropped',data.drops,'drop')}</div><p class="source-note">${esc(data.provider||'Sleeper')} add/drop counts across all Sleeper leagues · fetched ${esc(when(data.retrievedAt))}${data.stale||feed.is('failed')?' · <strong>Stale:</strong> the latest refresh failed':''}. ${esc(data.note||'')}</p>`;
 }
-function paint(){for(const slot of document.querySelectorAll(SLOT)){const next=html();if(slot.dataset.html!==next){slot.innerHTML=next;slot.dataset.html=next}}}
+function paint(){for(const slot of document.querySelectorAll(SLOT)){const next=html();if(slot.dataset.html!==next){slot.innerHTML=next;slot.dataset.html=next;contentChanged()}}}
 async function load(){
  if(!feed.send('load'))return;
  try{const r=await fetch('/api/trending',{signal:AbortSignal.timeout(15000)});const body=await r.json();if(!r.ok||!Array.isArray(body?.adds)||!Array.isArray(body?.drops))throw Error(body?.error||'Unexpected trending response');data=body;loadedAt=Date.now();feed.send('ok')}
@@ -39,5 +40,4 @@ function ensure(){
  if(feed.is('idle')||(feed.is('ready')&&Date.now()-loadedAt>300000))load();
 }
 document.addEventListener('click',e=>{if(e.target.closest('[data-trending-retry]'))load()});
-let raf=0;new MutationObserver(()=>{cancelAnimationFrame(raf);raf=requestAnimationFrame(ensure)}).observe(document.getElementById('content'),{childList:true,subtree:true});
-ensure();
+afterRender(ensure);

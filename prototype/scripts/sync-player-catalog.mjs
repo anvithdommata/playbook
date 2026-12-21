@@ -1,7 +1,8 @@
+import {dataPath} from '../backend/data-path.mjs';
 ﻿import {readFile} from 'node:fs/promises';
 import {openDatabase} from '../backend/db.mjs';
 const norm=s=>String(s||'').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g,'');
-const cache=JSON.parse(await readFile('data/sleeper-player-map.json','utf8'));if(Date.now()-cache.time>86400000)throw Error('Refresh the Sleeper player directory first');
+const cache=JSON.parse(await readFile(dataPath('sleeper-player-map.json'),'utf8'));if(Date.now()-cache.time>86400000)throw Error('Refresh the Sleeper player directory first');
 const source=await readFile('dist/app.js','utf8'),aliases=new Map([...source.matchAll(/\['([^']+)','([^']+)','[A-Z]+','(QB|RB|WR|TE)'/g)].map(m=>[norm(m[2])+':'+m[3],m[1]]));
 const players=Object.values(cache.players).filter(p=>p.team&&['QB','RB','WR','TE','FB'].includes(p.position)&&['Active','Inactive','Practice Squad'].includes(p.status));if(players.length<400||players.length>2000)throw Error('Unexpected roster size');
 const db=openDatabase();db.exec('CREATE TABLE IF NOT EXISTS catalog_versions(id INTEGER PRIMARY KEY,provider TEXT,version TEXT UNIQUE,as_of TEXT,created INTEGER);CREATE TABLE IF NOT EXISTS player_catalog(id TEXT PRIMARY KEY,name TEXT,position TEXT,team TEXT,source INTEGER REFERENCES catalog_versions(id));CREATE TABLE IF NOT EXISTS player_identity(player TEXT PRIMARY KEY,sleeper TEXT UNIQUE,gsis TEXT,espn TEXT,status TEXT,injury TEXT,as_of TEXT);');

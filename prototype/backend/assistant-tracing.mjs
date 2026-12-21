@@ -8,7 +8,7 @@ export async function startAssistantTrace(config,details,{client}={}){
  try{
   client??=new Client({timeout_ms:2500,autoBatchTracing:false,callerOptions:{maxRetries:0},omitTracedRuntimeInfo:true});
   const inputs={task:details.task,model:config.model,thinking:config.thinking,promptVersion:details.promptVersion,questionChars:details.questionChars,evidenceChars:details.evidenceChars,hasLeague:!!details.hasLeague,tools:details.tools||[]};
-  const run=new RunTree({name:'Playbook assistant',run_type:'chain',project_name:config.tracingProject||'Playbook Assistant',client,tracingEnabled:true,inputs,tags:['playbook','redacted'],metadata:{model:config.model,thinking:config.thinking,promptVersion:details.promptVersion,privacy:'metadata-only'}});
+  const run=new RunTree({name:'Playbook assistant',run_type:'chain',project_name:config.tracingProject||'Playbook Assistant',client,tracingEnabled:true,inputs,tags:['playbook','redacted'],metadata:{mode:details.mode,provider:details.provider,model:config.model,thinking:config.thinking,promptVersion:details.promptVersion,privacy:'metadata-only'}});
   await client.createRun(run.toJSON());
   return {id:run.id,async finish(result){try{
    const outputs={status:result.status,statusCode:result.statusCode??null,inputTokens:result.inputTokens??null,outputTokens:result.outputTokens??null,answerChars:result.answerChars??0};

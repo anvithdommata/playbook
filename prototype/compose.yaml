@@ -11,10 +11,13 @@ services:
     restart: unless-stopped
   playbook:
     build: .
+    init: true
+    stop_grace_period: 15s
     env_file:
       - path: .env.local
         required: false
     environment:
+      TRUST_PROXY: "1"
       NODE_ENV: development
       HOST: 0.0.0.0
       PUBLIC_ORIGIN: http://127.0.0.1:4173

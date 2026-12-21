@@ -7559,5 +7559,23 @@ export const importedSampleCatalog=[
     "provider": "Sleeper NFL player directory",
     "version": "sleeper-rosters-1793287906442",
     "asOf": "2026-10-29T15:31:46.442Z"
+  },
+  {
+    "id": "fx_def_kc",
+    "name": "Chiefs D/ST",
+    "pos": "DEF",
+    "team": "KC",
+    "provider": "User screenshot",
+    "version": "user-12ppr-screenshot-v1",
+    "asOf": null
+  },
+  {
+    "id": "fx_k_reichard",
+    "name": "Will Reichard",
+    "pos": "K",
+    "team": "MIN",
+    "provider": "User screenshot",
+    "version": "user-12ppr-screenshot-v1",
+    "asOf": null
   }
 ];

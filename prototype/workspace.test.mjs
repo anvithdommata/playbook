@@ -3,14 +3,14 @@ import http from 'node:http';
 import {createHash} from 'node:crypto';
 import {openDatabase} from './backend/db.mjs';
 import {createApi} from './backend/api.mjs';
-import {positions} from './backend/league-workspace.mjs';
+import {createCatalogIndex} from './backend/catalog-index.mjs';
 const db=openDatabase(':memory:');
 const server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const origin=`http://127.0.0.1:${server.address().port}`,api=createApi(db,{origin});
 server.on('request',(q,s)=>api(q,s,new URL(q.url,origin)));
 for(const [i,id] of ['a','b','outsider'].entries()){
  db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(id,id+'@example.test','unused','USER',1,Date.now());
- const token=String(i+1).repeat(64);db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),id,Date.now()+60000);
+ const token=String(i+1).repeat(64);db.prepare('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),id,Date.now()+60000);
 }
 const cookies={a:'pb_session='+'1'.repeat(64),b:'pb_session='+'2'.repeat(64),outsider:'pb_session='+'3'.repeat(64)};
 async function call(path,data,user='a',requestOrigin=origin){const r=await fetch(origin+'/api'+path,{method:data===undefined?'GET':'POST',headers:{Cookie:cookies[user],Origin:requestOrigin,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return {status:r.status,body:await r.json()};}
@@ -62,11 +62,11 @@ try{
  assert.equal((await call('/watchlist',{player:'constructor',saved:true})).status,400);
  assert.equal((await call(base+'/messages',null)).status,400);
  assert.deepEqual((await call('/watchlist')).body,['allen']);assert.deepEqual((await call('/watchlist',undefined,'b')).body,[]);
- for(const player of Object.keys(positions)){
+ for(const player of createCatalogIndex(db).ids()){
   const count=db.prepare('SELECT count(*) n FROM ownership WHERE league_id=? AND user_id=?').get(l.id,'a').n;
   if(count<16)db.prepare('INSERT OR IGNORE INTO ownership VALUES(?,?,?)').run(l.id,player,'a');
  }
- const free=Object.keys(positions).find(p=>!db.prepare('SELECT 1 FROM ownership WHERE league_id=? AND player=?').get(l.id,p));
+ const free=createCatalogIndex(db).ids().find(p=>!db.prepare('SELECT 1 FROM ownership WHERE league_id=? AND player=?').get(l.id,p));
  assert.equal((await call(base+'/claims',{player:free,bid:2})).status,201);
  assert.equal((await call(base+'/resolve',{})).body.won,0,'full roster cannot receive another award');
  assert.equal((await call(base+'/workspace')).body.roster.length,16);

@@ -24,5 +24,12 @@ try{
  season={year:2026,weeks:1,archived:0,playoffs:0,champion:null,recordBook:{highestTeamScore:null},standings:[{owner:'a',wins:0,losses:0,ties:0,pointsFor:0,pointsAgainst:0}],schedule:[{week:1,home:'a',away:'b',homeScore:null,awayScore:null,stage:'REGULAR'}],history:[],imports:[]};
  const seasonHtml=await enginePanel(league,user,players,members);assert.ok(seasonHtml.includes('Unavailable / Unavailable'));assert.ok(seasonHtml.includes('data-engine-form="stat-import"'));assert.ok(seasonHtml.includes('data-engine-action="season-export"'));
  const security=await accountSecurity(user);assert.ok(security.includes('data-security="change-password"'));assert.ok(security.includes('data-security="mfa/start"'));assert.ok(security.includes('disabled'));assert.ok((await accountSecurity(null)).includes('Email delivery is not connected'));
- console.log('PASS: actual UI module rendering, shared-draft/native-season/account branches, form balance, unavailable scores and escaped untrusted labels/notification details. No visual/browser verification.');
+ const {usageLine,renderDrawerSwitcher}=await import('./dist/assistant-ui.js');
+ assert.equal(usageLine(null),'Fantasy football only');
+ assert.ok(usageLine({mode:'cli',provider:'Claude Code',model:'claude-opus-5-6',activeEffort:'high'}).includes('local CLI'));
+ assert.ok(usageLine({mode:'byom',provider:'OpenRouter',model:'openrouter/auto',ownModel:true}).includes('using your OpenRouter model'));
+ assert.ok(usageLine({mode:'langchain',model:'gemini-3.1-flash-lite',tokens:{fiveHour:{limit:50000,used:1000,remaining:49000},week:{limit:500000,used:2000,remaining:498000}}}).includes('49,000 of 50,000'));
+ const swHtml=renderDrawerSwitcher({phase:'ready',data:{localCliEnabled:true,active:{mode:'cli',provider:'claude',model:'claude-opus-5-6',effort:'low'},cliProviders:[{id:'claude',label:'<script>bad</script>',models:[{id:'claude-opus-5-6',label:'Opus 5.6'}],efforts:['low'],installed:true,usable:true},{id:'agy',label:'AGY',models:[],efforts:['low'],installed:true,usable:false,auth:'unauthenticated',hint:'Sign in: agy login'}],byom:{connected:null},langchain:{configured:false,model:'gemini-3.1-flash-lite'}}});
+ assert.ok(swHtml.includes('&lt;script&gt;bad&lt;/script&gt;'));assert.ok(!swHtml.includes('<script>'));assert.ok(swHtml.includes('Sign in: agy login'));
+ console.log('PASS: actual UI module rendering, shared-draft/native-season/account/assistant-switcher branches, form balance, unavailable scores and escaped untrusted labels/notification details. No visual/browser verification.');
 }finally{global.setInterval=interval;}

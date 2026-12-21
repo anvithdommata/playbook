@@ -16,10 +16,11 @@ export function lineupAlerts(starters,week){
   if(outForGame){alerts.push({level:'bad',slot,text:`${name} is out for this game (live source)`});continue}
   const s=injury?.status;
   if(!s)continue;
-  if(SEVERE.test(s))alerts.push({level:'bad',slot,text:`${name} is listed ${s}`,source:'Sleeper'});
-  else if(DOUBT.test(s))alerts.push({level:'warn',slot,text:`${name} is listed doubtful`,source:'Sleeper'});
-  else if(Q.test(s))alerts.push({level:'info',slot,text:`${name} is listed questionable`,source:'Sleeper'});
-  else alerts.push({level:'info',slot,text:`${name}: ${s}`,source:'Sleeper'});
+  const src=injury?.source||'Sleeper';
+  if(SEVERE.test(s))alerts.push({level:'bad',slot,text:`${name} is listed ${s}`,source:src});
+  else if(DOUBT.test(s))alerts.push({level:'warn',slot,text:`${name} is listed doubtful`,source:src});
+  else if(Q.test(s))alerts.push({level:'info',slot,text:`${name} is listed questionable`,source:src});
+  else alerts.push({level:'info',slot,text:`${name}: ${s}`,source:src});
  }
  const order={bad:0,warn:1,info:2};
  return alerts.sort((a,b)=>order[a.level]-order[b.level]);

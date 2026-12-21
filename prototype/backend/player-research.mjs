@@ -1,3 +1,4 @@
+import {dataPath} from './data-path.mjs';
 import {readFile} from 'node:fs/promises';
 
 const statKeys={passYards:'pass_yd',passTD:'pass_td',interceptions:'pass_int',passAttempts:'pass_att',passCompletions:'pass_cmp',rushYards:'rush_yd',rushTD:'rush_td',rushAttempts:'rush_att',receptions:'rec',receiveYards:'rec_yd',receiveTD:'rec_td',targets:'rec_tgt',fumblesLost:'fum_lost',fumbles:'fum',twoPoint:'pass_2pt',gamesPlayed:'gp',offensiveSnaps:'off_snp'};
@@ -11,7 +12,7 @@ const urlSafe=value=>{try{const u=new URL(value);return u.protocol==='https:'?u.
 const failure=(status,message)=>Object.assign(Error(message),{status});
 const byIdentity=(row,id,season,week=null)=>row&&String(row.player_id)===String(id)&&Number(row.season)===season&&row.season_type==='regular'&&(week===null?row.week===null:Number(row.week)===week);
 
-export function createPlayerResearch({db,footballFeed,fetcher=fetch,readPlayerMap=async()=>JSON.parse(await readFile(new URL('../data/sleeper-player-map.json',import.meta.url),'utf8')),now=()=>Date.now()}={}){
+export function createPlayerResearch({db,footballFeed,fetcher=fetch,readPlayerMap=async()=>JSON.parse(await readFile(dataPath('sleeper-player-map.json'),'utf8')),now=()=>Date.now()}={}){
  const cache=new Map(),pending=new Map();let playerMap=null,mapReadAt=0;
  async function getJson(url,ttl){
   const old=cache.get(url);if(old&&now()-old.time<ttl)return old;

@@ -6,8 +6,10 @@
 // see UI-KIT-LICENSES.txt.
 import {runCountUps} from './stat-cards.js';
 import {machine} from './state-machine.js';
+import {afterRender} from './render-hooks.js';
+import {authSession,isDevSwitchBusy,switchDevPreviewRole} from './api-client.js';
+import {motionOff,syncMotionToggleUI} from './motion-prefs.js';
 const phone=matchMedia('(max-width:900px)');
-const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 
 /* ---------------- 1. Bottom sheet for <dialog class="saved-dialog"> on phones ---------------- */
 let lockedScroll=0;
@@ -31,7 +33,7 @@ const sheets=new WeakMap();
 const sheetState=d=>{let m=sheets.get(d);if(!m){m=machine('idle',SHEET);sheets.set(d,m)}return m};
 function closeSheet(d){
  if(!d.open)return;
- if(reduced.matches||!phone.matches){d.close();return}
+ if(motionOff()||!phone.matches){d.close();return}
  if(!sheetState(d).send('close'))return;
  d.style.transition='transform .22s cubic-bezier(.4,0,1,1)';d.style.transform='translateY(105%)';
  setTimeout(()=>d.close(),210);
@@ -44,7 +46,7 @@ function enhanceSheet(d){
  lockScroll(true);
  d.addEventListener('close',()=>{sheet.send('closed');d.style.transition='';d.style.transform='';if(!document.querySelector('dialog[open]'))lockScroll(false)});
  // Escape animates the sheet out instead of snapping (native cancel still closes if JS fails)
- d.addEventListener('cancel',e=>{if(phone.matches&&!reduced.matches&&!e.defaultPrevented){e.preventDefault();closeSheet(d)}});
+ d.addEventListener('cancel',e=>{if(phone.matches&&!motionOff()&&!e.defaultPrevented){e.preventDefault();closeSheet(d)}});
  // Tap on the backdrop (outside the sheet box) closes
  d.addEventListener('click',e=>{if(e.target!==d||!phone.matches)return;const r=d.getBoundingClientRect();if(e.clientY<r.top)closeSheet(d)});
  // Drag to dismiss: from the handle/header anywhere, or from content when scrolled to top
@@ -90,41 +92,13 @@ HTMLDialogElement.prototype.showModal=function(){
 
 export {closeSheet};
 
-/* ---------------- 2. Animated segmented tabs ---------------- */
-// A sliding pill sits behind the active option of any tab/segment group. Groups are re-rendered
-// by the app, so the last pill position per group is remembered and animated from (FLIP).
-const SEG='.tabs,.player-card-tabs,.ghost-preview-nav>nav,.op-seg';
-const ACTIVE='.active,.is-active,[aria-selected="true"],[aria-pressed="true"],[aria-current="page"],[aria-current="true"],.is-current';
-const segMemory=new Map();
-function segKey(g){return g.getAttribute('aria-label')||g.className}
-function syncSegments(){
- for(const g of document.querySelectorAll(SEG)){
-  if(!g.offsetParent)continue;
-  if(!g.classList.contains('op-seg-ready'))g.classList.add('op-seg-ready');
-  let pill=g.querySelector(':scope>.op-seg-pill');
-  const fresh=!pill;
-  if(fresh){pill=document.createElement('span');pill.className='op-seg-pill';pill.setAttribute('aria-hidden','true');g.prepend(pill)}
-  const active=[...g.children].find(c=>c!==pill&&c.matches(ACTIVE));
-  if(!active){pill.style.opacity='0';continue}
-  const x=active.offsetLeft,y=active.offsetTop,w=active.offsetWidth,h=active.offsetHeight;
-  const key=segKey(g),prev=segMemory.get(key);
-  const target=`translate(${x}px,${y}px)`;
-  if(pill.dataset.at===`${x},${y},${w},${h}`)continue;
-  if(fresh&&prev&&!reduced.matches){
-   pill.style.transition='none';pill.style.transform=`translate(${prev.x}px,${prev.y}px)`;pill.style.width=prev.w+'px';pill.style.height=prev.h+'px';
-   pill.getBoundingClientRect();pill.style.transition='';
-  }else if(fresh){pill.style.transition='none';requestAnimationFrame(()=>pill.style.transition='')}
-  pill.style.opacity='1';pill.style.transform=target;pill.style.width=w+'px';pill.style.height=h+'px';pill.dataset.at=`${x},${y},${w},${h}`;
-  segMemory.set(key,{x,y,w,h});
- }
-}
-let segRaf=0;const queueSeg=()=>{cancelAnimationFrame(segRaf);segRaf=requestAnimationFrame(()=>{syncSegments();runCountUps()})};
-new MutationObserver(queueSeg).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class','aria-selected','aria-pressed','aria-current']});
-addEventListener('resize',queueSeg);document.addEventListener('gridiron:render',queueSeg);queueSeg();
+/* ---------------- 2. Animated segmented tabs (sliding pill driven by workspace-motion.ts) ---------------- */
+let segRaf=0;const queueSeg=()=>{cancelAnimationFrame(segRaf);segRaf=requestAnimationFrame(()=>{runCountUps()})};
+afterRender(queueSeg);
 // Arrow-key roving for role=group segment bars (tablists already handle their own keys)
 document.addEventListener('keydown',e=>{
- const g=e.target.closest?.('.tabs[role=group],.op-seg[role=group]');if(!g||!['ArrowLeft','ArrowRight'].includes(e.key))return;
- const items=[...g.querySelectorAll('button')];const i=items.indexOf(e.target);if(i<0)return;
+ const g=e.target.closest?.('.tabs[role=group],.op-seg[role=group],.op-role-switch[role=group]');if(!g||!['ArrowLeft','ArrowRight'].includes(e.key))return;
+ const items=[...g.querySelectorAll('button:not(:disabled)')];const i=items.indexOf(e.target);if(i<0)return;
  e.preventDefault();items[(i+(e.key==='ArrowRight'?1:-1)+items.length)%items.length].focus();
 });
 
@@ -142,14 +116,13 @@ document.addEventListener('playbook:undoable',e=>{
  clearTimeout(toastTimer);toastTimer=setTimeout(hide,6000);
 });
 
-/* ---------------- 5b. Skeletons while a page fetches ---------------- */
-const SKELETON=`<div class="op-skeleton" aria-hidden="true"><div class="op-card"><span class="op-skel" style="width:46%;height:22px;border-radius:999px"></span><span class="op-skel" style="width:38%;height:34px"></span><div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px"><span class="op-skel" style="height:86px;border-radius:18px"></span><span class="op-skel" style="height:86px;border-radius:18px"></span></div></div><div class="op-card">${'<div class="op-skel-row"><span class="op-skel" style="height:32px"></span><span class="op-skel" style="height:40px;border-radius:50%"></span><span class="op-skel" style="height:14px;width:70%"></span><span class="op-skel" style="height:18px"></span></div>'.repeat(5)}</div></div>`;
+/* ---------------- 5b. Shimmering text loading indicator while a page fetches ---------------- */
 function skeletons(){
  const root=document.getElementById('platform-page');if(!root)return;
  const only=root.children.length===1&&root.firstElementChild.tagName==='P'&&/^Loading/i.test(root.textContent.trim());
- if(only){root.firstElementChild.classList.add('op-loading-text');root.insertAdjacentHTML('beforeend',SKELETON)}
+ if(only&&!root.querySelector('.pb-shimmer-text')){root.firstElementChild.classList.add('op-loading-text','pb-shimmer-wrap');root.firstElementChild.innerHTML=`<span class="pb-shimmer-text">${root.firstElementChild.textContent.trim()}</span>`}
 }
-new MutationObserver(skeletons).observe(document.getElementById('content'),{childList:true,subtree:true});skeletons();
+afterRender(skeletons);
 
 /* ---------------- 6a. Player filter menu with removable chips (after affectUI "Filter Menu", MIT) ---------------- */
 // The existing controls stay the source of truth; this only collapses them behind a Filters
@@ -187,7 +160,7 @@ function enhanceFilters(){
  const chipHtml=active.map((f,i)=>`<span class="op-chip">${f.label.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}<button type="button" data-chip="${i}" aria-label="Remove filter ${f.label.replace(/"/g,'')}">×</button></span>`).join('')+(active.length>1?'<button type="button" class="op-chip-clear" data-chip="all">Clear all</button>':'');if(chips.dataset.html!==chipHtml){chips.innerHTML=chipHtml;chips.dataset.html=chipHtml}
  chips.onclick=e=>{const b=e.target.closest('[data-chip]');if(!b)return;const list=b.dataset.chip==='all'?active:[active[+b.dataset.chip]];list.forEach(f=>resetControl(f.el,f.reset));setTimeout(()=>document.querySelector('.op-filter-toggle')?.focus(),0)};
 }
-let filterRaf=0;new MutationObserver(()=>{cancelAnimationFrame(filterRaf);filterRaf=requestAnimationFrame(enhanceFilters)}).observe(document.getElementById('content'),{childList:true,subtree:true});
+afterRender(enhanceFilters);
 document.addEventListener('input',e=>{if(e.target.closest?.('.table-panel'))requestAnimationFrame(enhanceFilters)});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&filtersOpen&&e.target.closest?.('.op-filter-body')){filtersOpen=false;enhanceFilters();document.querySelector('.op-filter-toggle')?.focus()}});
 addEventListener('hashchange',()=>{filtersOpen=false});
@@ -200,21 +173,85 @@ function buildProfile(){
  wrap.innerHTML=`<button type="button" class="op-avatar" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">${PERSON}</button><div class="op-menu" role="menu" aria-label="Account" hidden></div>`;
  bar.append(wrap);
  const btn=wrap.firstElementChild,menu=wrap.lastElementChild;
- const items=()=>[...menu.querySelectorAll('[role=menuitem]')];
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const syncAdminLink=user=>{const link=document.querySelector('#admin-link');if(link)link.hidden=user?.role!=='ADMIN'};
+ const items=()=>[...menu.querySelectorAll('.op-role-btn:not(:disabled),[role=menuitem]:not(:disabled)')];
  const close=(focus=true)=>{menu.hidden=true;btn.setAttribute('aria-expanded','false');if(focus)btn.focus()};
- async function open(){
-  menu.innerHTML='<div class="op-menu-head"><span class="op-skel" style="width:70%;height:12px"></span></div>';menu.hidden=false;btn.setAttribute('aria-expanded','true');
-  let me=null,failed=false;try{const r=await fetch('/api/auth/me');me=r.ok?(await r.json()).user:null;if(!r.ok)failed=true}catch{failed=true}
-  if(menu.hidden)return;
-  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const head=me?`<div class="op-menu-head"><span class="op-avatar static">${esc((me.email||'?')[0].toUpperCase())}</span><div><strong>${esc(me.email||'Signed in')}</strong><small>${esc(me.role||'USER')}${me.verified===false?' · unverified':''}</small></div></div>`:`<div class="op-menu-head"><span class="op-avatar static">${PERSON}</span><div><strong>${failed?'Account status unavailable':'Not signed in'}</strong><small>${failed?'Could not reach the account service':'Sample demo works without an account'}</small></div></div>`;
-  const link=(href,label)=>`<a role="menuitem" tabindex="-1" href="${href}">${label}</a>`;
-  menu.innerHTML=head+'<div class="op-menu-group">'+(me?link('#account','Account &amp; security')+link('#leagues','Your leagues'):link('#account','Sign in or create account'))+link('#lab','Projection sources')+(me?.role==='ADMIN'?link('#admin','Admin console'):'')+'</div><div class="op-menu-group">'+`<button role="menuitem" tabindex="-1" class="op-menu-theme" data-theme-toggle></button>`+(me?`<button role="menuitem" tabindex="-1" data-op-logout>Sign out</button>`:'')+'</div>';
-  document.dispatchEvent(new Event('gridiron:render')); // lets theme.js label the toggle
-  items()[0]?.focus();
+ let session=null,failed=false,switching=false,switchError='',loadSeq=0;
+
+ function syncMenuControls(){
+  const light=document.documentElement.dataset.theme==='light';
+  const themeBtn=menu.querySelector('[data-theme-toggle]');
+  if(themeBtn){themeBtn.textContent=light?'Dark':'Light';themeBtn.setAttribute('aria-label',`Switch to ${light?'dark':'light'} mode`)}
+  syncMotionToggleUI();
  }
+
+ function renderMenu({focusRole='',focusFirst=false}={}){
+  if(menu.hidden)return;
+  const me=session?.user||null,devPreview=Boolean(session?.devPreviewAuth);
+  const link=(href,label)=>`<a role="menuitem" tabindex="-1" href="${href}">${label}</a>`;
+  if(devPreview&&me){
+   const role=me.role==='ADMIN'?'ADMIN':'USER';
+   const isAdmin=role==='ADMIN';
+   const head=`<div class="op-menu-head"><span class="op-avatar static">${esc((me.email||'?')[0].toUpperCase())}</span><div class="op-menu-identity"><strong>${esc(me.email||'Local preview')}</strong><small class="op-menu-role-meta"><span class="op-role-badge">${esc(role)}</span><span>${isAdmin?'Admin view':'User view'}</span></small></div></div>`;
+   const roleSwitch=`<div class="op-menu-role"><span class="op-menu-role-label">Preview role</span><div class="op-role-switch" role="group" aria-label="Preview role"><button type="button" class="op-role-btn" data-dev-role="ADMIN" aria-pressed="${isAdmin?'true':'false'}" ${switching?'disabled':''}>Admin view</button><button type="button" class="op-role-btn" data-dev-role="USER" aria-pressed="${!isAdmin?'true':'false'}" ${switching?'disabled':''}>User view</button></div>${switching?'<p class="op-role-feedback" role="status">Switching view…</p>':switchError?`<p class="op-role-feedback is-error" role="alert">${esc(switchError)}</p>`:''}</div>`;
+   menu.innerHTML=head+roleSwitch+'<div class="op-menu-group">'+link('#account','Account')+link('#leagues','Your leagues')+link('#lab','Projection sources')+(isAdmin?link('#admin','Admin console'):'')+'</div><div class="op-menu-group">'+`<button role="menuitem" tabindex="-1" class="op-menu-theme" data-theme-toggle></button><button role="menuitem" tabindex="-1" class="op-menu-motion" data-motion-toggle></button>`+'</div>';
+  }else{
+   const head=me?`<div class="op-menu-head"><span class="op-avatar static">${esc((me.email||'?')[0].toUpperCase())}</span><div class="op-menu-identity"><strong>${esc(me.email||'Signed in')}</strong><small>${esc(me.role||'USER')}${me.verified===false?' · unverified':''}</small></div></div>`:`<div class="op-menu-head"><span class="op-avatar static">${PERSON}</span><div class="op-menu-identity"><strong>${failed?'Account status unavailable':'Not signed in'}</strong><small>${failed?'Could not reach the account service':'Sample demo works without an account'}</small></div></div>`;
+   menu.innerHTML=head+'<div class="op-menu-group">'+(me?link('#account','Account &amp; security')+link('#leagues','Your leagues'):link('#account','Sign in or create account'))+link('#lab','Projection sources')+(me?.role==='ADMIN'?link('#admin','Admin console'):'')+'</div><div class="op-menu-group">'+`<button role="menuitem" tabindex="-1" class="op-menu-theme" data-theme-toggle></button><button role="menuitem" tabindex="-1" class="op-menu-motion" data-motion-toggle></button>`+(me?`<button role="menuitem" tabindex="-1" data-op-logout>Sign out</button>`:'')+'</div>';
+  }
+  syncMenuControls();
+  if(focusRole&&!switching){
+   const canFocus=!document.activeElement||document.activeElement===document.body||wrap.contains(document.activeElement);
+   if(canFocus)menu.querySelector(`[data-dev-role="${CSS.escape(focusRole)}"]`)?.focus();
+  }else if(focusFirst){
+   items()[0]?.focus();
+  }
+ }
+
+ async function refreshSession({focusFirst=false,fresh=false}={}){
+  const seq=++loadSeq;
+  try{
+   const next=await authSession({fresh});
+   if(seq!==loadSeq)return;
+   session=next;failed=false;
+   syncAdminLink(session.user);
+  }catch{
+   if(seq!==loadSeq)return;
+   if(!session)failed=true;
+  }
+  if(!menu.hidden)renderMenu({focusFirst});
+ }
+
+ async function open(){
+  switchError='';
+  menu.innerHTML='<div class="op-menu-head"><span class="pb-shimmer-text">Checking account…</span></div>';menu.hidden=false;btn.setAttribute('aria-expanded','true');
+  await refreshSession({focusFirst:true,fresh:true});
+ }
+
  btn.addEventListener('click',()=>menu.hidden?open():close());
  menu.addEventListener('click',async e=>{
+  const roleBtn=e.target.closest('[data-dev-role]');
+  if(roleBtn){
+   const targetRole=roleBtn.dataset.devRole;
+   if(switching||isDevSwitchBusy()||session?.user?.role===targetRole)return;
+   switching=true;switchError='';
+   renderMenu();
+   try{
+    const next=await switchDevPreviewRole(targetRole,{source:'profile-menu'});
+    if(next){
+     ++loadSeq;
+     session=next;failed=false;
+     syncAdminLink(session.user);
+    }
+   }catch(err){
+    switchError=err?.message||'Could not switch preview role.';
+   }finally{
+    switching=false;
+    renderMenu({focusRole:targetRole});
+   }
+   return;
+  }
   const t=e.target.closest('[role=menuitem]');if(!t)return;
   if(t.matches('[data-op-logout]')){t.disabled=true;try{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}finally{location.hash='#account';location.reload()}return}
   if(t.matches('a'))close(false);
@@ -226,7 +263,16 @@ function buildProfile(){
   else if(e.key==='Home'||e.key==='End'){e.preventDefault();list[e.key==='Home'?0:list.length-1]?.focus()}
   else if(e.key==='Tab')close(false);
  });
+ document.addEventListener('playbook:auth-change',e=>{
+  if(e.detail?.session){
+   ++loadSeq;session=e.detail.session;failed=false;syncAdminLink(session.user);
+   if(e.detail.source!=='profile-menu'&&!menu.hidden)renderMenu();
+   return;
+  }
+  refreshSession({fresh:true});
+ });
  document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!wrap.contains(e.target))close(false)});
  addEventListener('hashchange',()=>{if(!menu.hidden)close(false)});
+ refreshSession();
 }
 buildProfile();

@@ -4,8 +4,10 @@
 // Nothing here creates, estimates or relabels a projection, score or source.
 import {state,players,projection,filtered} from './app.js';
 import {machine} from './state-machine.js';
+import {afterRender} from './render-hooks.js';
+import {apiRequest,currentUser,errorCode} from './api-client.js';
+import {motionOff} from './motion-prefs.js';
 const html=document.documentElement;
-const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const fine=matchMedia('(hover:hover) and (pointer:fine)');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=(s,r=document)=>r.querySelector(s);
@@ -46,10 +48,6 @@ function enhancePlayers(){
   if(toggle.getAttribute('aria-label')!==label)toggle.setAttribute('aria-label',label);
   const want=`${ICON.sliders}${n?`<span class="op-count">${n}</span>`:''}`;
   if(toggle.dataset.pbHtml!==want){toggle.innerHTML=want;toggle.dataset.pbHtml=want;toggle.dataset.html=want}
- }
- if(!$('.pb-sentence',toolbar)){
-  const opt=(list,cur)=>list.map(([v,l])=>`<option value="${esc(v)}" ${String(cur)===String(v)?'selected':''}>${esc(l)}</option>`).join('');
-  toolbar.insertAdjacentHTML('afterbegin',`<p class="pb-sentence">Show <label><span class="sr-only">Position</span><select data-sentence="position">${opt([['ALL','all positions'],['QB','quarterbacks'],['RB','running backs'],['WR','wide receivers'],['TE','tight ends'],['FLEX','flex players']],state.position)}</select></label> from <label><span class="sr-only">Availability</span><select data-sentence="availability">${opt([['all','all players'],['available','available players'],['roster','my roster'],['watch','my watchlist']],state.availability)}</select></label> sorted by <label><span class="sr-only">Sort</span><select data-sentence="sort">${opt([['projection','projection'],['delta','difference'],['name','name']],state.sort)}</select></label></p>`);
  }
  const tabs=$('.tabs',toolbar);
  if(tabs&&!$('.pb-quick',toolbar)){
@@ -164,8 +162,8 @@ const OB_STEPS={create:['intent','name','faab','review','account'],join:['intent
 const OB_FLOW={editing:{submit:'submitting'},submitting:{ok:'done',fail:'editing'},done:{}};
 const OB_ACCOUNT={unknown:{check:'checking'},checking:{in:'signed-in',out:'signed-out'},'signed-out':{auth:'authenticating'},authenticating:{in:'signed-in',out:'signed-out'},'signed-in':{expire:'signed-out'}};
 let ob=null;
-const obApi=async(path,data)=>{const r=await fetch('/api'+path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),credentials:'same-origin'});let b={};try{b=await r.json()}catch{}if(!r.ok)throw Object.assign(new Error(b.error||'Request failed'),{status:r.status});return b};
-const obFetchUser=async()=>{try{const r=await fetch('/api/auth/me',{credentials:'same-origin'});return r.ok?(await r.json()).user||null:null}catch{return null}};
+const obApi=(path,data)=>apiRequest(path,data);
+const obFetchUser=()=>currentUser().catch(()=>null);
 const field=(label,name,type='text',attrs='')=>`<label class="ob-field"><span>${label}</span><input name="${name}" type="${type}" ${attrs}></label>`;
 function obState(){return ob??={intent:null,name:'',faab:null,code:'',step:0,user:null,result:null,error:'',returnTo:'home',mode:'signin',needCode:false,flow:machine('editing',OB_FLOW),account:machine('unknown',OB_ACCOUNT)}}
 const obBusy=s=>s.flow.is('submitting')||s.account.is('authenticating');
@@ -184,13 +182,13 @@ const DIAGRAM=`<svg class="ob-diagram" viewBox="0 0 120 64" aria-hidden="true"><
 function obScreen(){
  const s=obState(),k=obSteps()[s.step],r=s.result;
  if(s.flow.is('done'))return `<div class="ob-done" role="status">${DIAGRAM.replace('ob-diagram','ob-diagram ob-diagram-done')}<div class="ob-burst" aria-hidden="true">${'XOXOXOXO'.split('').map((c,i)=>`<i style="--i:${i}">${c}</i>`).join('')}</div><h2 class="ob-q" tabindex="-1">${r.kind==='create'?'Your league is ready.':'You’re in.'}</h2><p class="ob-lede">${r.kind==='create'?`<strong>${esc(r.name)}</strong> was created on your account. Share this invite code with your league mates:`:'You joined the league on your account. Lineups, trades and messages are on the Leagues page.'}</p>${r.code?`<div class="ob-code"><code>${esc(r.code)}</code><button type="button" class="pb-btn" data-ob-copy>Copy code</button></div>`:''}</div>`;
- if(k==='intent')return `<h2 class="ob-q" tabindex="-1">What would you like to do?</h2><p class="ob-lede">Pick one. You can do the others later.</p><div class="ob-choices" role="radiogroup" aria-label="Choose a starting point">${choice('intent','create','Start a new league','You’ll be the league manager',s.intent==='create')}${choice('intent','join','Join a league','Use an invite code from your manager',s.intent==='join')}${choice('intent','sample','Look around first','Open the sample Panthers vs Packers workspace',s.intent==='sample')}</div>`;
- if(k==='name')return `<h2 class="ob-q" tabindex="-1">What’s your league called?</h2><p class="ob-lede">${s.intent==='create'?'Good call. Every league needs a name your friends will recognise.':''}</p>${field('League name','ob-name','text',`value="${esc(s.name)}" maxlength="80" minlength="3" autocomplete="off" placeholder="e.g. Sunday Syndicate" aria-describedby="ob-name-hint"`)}<p class="ob-hint" id="ob-name-hint">3–80 characters.</p>`;
+ if(k==='intent')return `<h2 class="ob-q" tabindex="-1">What would you like to do?</h2><p class="ob-lede">Pick one. You can do the others later.</p><div class="ob-choices" role="radiogroup" aria-label="Choose a starting point">${choice('intent','create','Start a new league','You’ll be the league manager',s.intent==='create')}${choice('intent','join','Join a league','Use an invite code from your manager',s.intent==='join')}${choice('intent','sample','Look around first','Open the 12-team PPR sample workspace',s.intent==='sample')}</div>`;
+ if(k==='name')return `<h2 class="ob-q" tabindex="-1">What’s your league called?</h2><p class="ob-lede">${s.intent==='create'?'Good call. Every league needs a name your friends will recognise.':''}</p>${field('League name','ob-name','text',`value="${esc(s.name)}" maxlength="80" minlength="3" autocomplete="off" placeholder="e.g. Autumn Gridiron" aria-describedby="ob-name-hint"`)}<p class="ob-hint" id="ob-name-hint">3–80 characters.</p>`;
  if(k==='faab')return `<h2 class="ob-q" tabindex="-1">How much FAAB should each team get?</h2><p class="ob-lede">Free-agent budget for blind waiver bids.</p><div class="ob-choices ob-grid" role="radiogroup" aria-label="FAAB budget">${[[100,'$100','The common default'],[200,'$200','More room to bid'],[1000,'$1,000','Finer-grained bids'],[0,'No FAAB','$0 budget']].map(([v,t,sub])=>choice('faab',v,t,sub,s.faab===v)).join('')}</div>`;
  if(k==='code')return `<h2 class="ob-q" tabindex="-1">Enter your invite code</h2><p class="ob-lede">Your league manager can find it on their Leagues page.</p>${field('Invite code','ob-code','text',`value="${esc(s.code)}" maxlength="12" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="latin" placeholder="12 characters" class="ob-mono" aria-describedby="ob-code-hint"`)}<p class="ob-hint" id="ob-code-hint">Twelve letters and numbers, like 3fa94c0b12de.</p>`;
  if(k==='review')return `<h2 class="ob-q" tabindex="-1">Looks good. Here’s your league.</h2><p class="ob-lede">Nothing is saved yet. Your league is created on the last step.</p><dl class="ob-review"><div><dt>Name</dt><dd>${esc(s.name.trim())}</dd></div><div><dt>FAAB budget</dt><dd>${s.faab===0?'No FAAB ($0)':'$'+s.faab.toLocaleString()}</dd></div><div><dt>Scoring</dt><dd>PPR <small>set by the league engine</small></dd></div><div><dt>Teams</dt><dd>Up to 12 <small>set by the league engine</small></dd></div></dl>`;
  if(k==='account'){
-  if(s.account.is('unknown','checking'))return `<h2 class="ob-q" tabindex="-1">Checking your account…</h2><div class="op-skel" style="height:56px;border-radius:12px;margin-top:20px"></div>`;
+  if(s.account.is('unknown','checking'))return `<h2 class="ob-q" tabindex="-1">Checking your account…</h2><p class="pb-shimmer-wrap"><span class="pb-shimmer-text">Verifying session…</span></p>`;
   const what=s.intent==='join'?'join this league':'create your league';
   if(s.account.is('signed-in'))return `<h2 class="ob-q" tabindex="-1">Last step: ${s.intent==='join'?'join the league':'create the league'}.</h2><p class="ob-lede">Signed in as <strong>${esc(s.user?.email||'your account')}</strong>. We’ll ${what} on this account.</p>`;
   return `<h2 class="ob-q" tabindex="-1">Last step: sign in to ${what}.</h2><p class="ob-lede">Leagues are saved to an account. Nothing has been saved yet.</p><div class="pb-seg ob-authseg" role="group" aria-label="Account">${[['signin','Sign in'],['register','Create account']].map(([v,l])=>`<button type="button" data-ob-mode="${v}" aria-pressed="${s.mode===v}">${l}</button>`).join('')}</div><form class="ob-auth" data-ob-auth novalidate>${field('Email','email','email','autocomplete="email" required')}${field(s.mode==='register'?'Password · at least 8 characters':'Password','password','password',`autocomplete="${s.mode==='register'?'new-password':'current-password'}" minlength="8" maxlength="128" required`)}${s.mode==='signin'&&s.needCode?field('Authenticator code','code','text','inputmode="numeric" autocomplete="one-time-code" maxlength="8"'):''}<button class="pb-btn pb-btn-primary ob-auth-submit">${s.mode==='register'?'Create account':'Sign in'}</button>${s.mode==='register'?'<p class="ob-hint">New accounts must verify their email before signing in. After that, come back to this guide or use the Leagues page.</p>':''}</form>`;
@@ -216,14 +214,15 @@ function obRender(focusQ=true){
 async function obLoadMe(){const s=obState();if(!s.account.send('check'))return;const user=await obFetchUser();if(ob!==s)return;s.user=user;s.account.send(user?'in':'out');obRender(false)}
 async function obNext(){
  const s=obState(),k=obSteps()[s.step];if(obBusy(s))return;s.error='';
- if(s.flow.is('done')){closeOnboarding('leagues');return}
+ if(s.flow.is('done')){const id=s.result?.id||'';closeOnboarding('leagues');if(id)document.dispatchEvent(new CustomEvent('gridiron:select-account-league',{detail:id}));return}
  if(k==='intent'&&s.intent==='sample'){const sel=$('#workspace-source');if(sel&&sel.value!=='sample'){sel.value='sample';fire(sel,'change')}closeOnboarding('team');return}
  if(k==='account'){
   if(!s.account.is('signed-in')||!s.flow.send('submit'))return;obRender(false);
-  try{if(s.intent==='join'){await obApi('/leagues/join',{code:s.code.trim().toLowerCase()});s.result={kind:'join'}}
-   else{const r=await obApi('/leagues',{name:s.name.trim(),faab:s.faab});s.result={kind:'create',name:s.name.trim(),code:r.code}}
+  try{let leagueId='';if(s.intent==='join'){const r=await obApi('/leagues/join',{code:s.code.trim().toLowerCase()});leagueId=r?.id||'';s.result={kind:'join',id:leagueId}}
+   else{const r=await obApi('/leagues',{name:s.name.trim(),faab:s.faab});leagueId=r?.id||'';s.result={kind:'create',id:leagueId,name:s.name.trim(),code:r.code}}
+   if(leagueId){try{localStorage.setItem('pb-selected-league',leagueId)}catch{}document.dispatchEvent(new CustomEvent('playbook:leagues-updated',{detail:{id:leagueId}}))}
    s.flow.send('ok')}
-  catch(e){s.flow.send('fail');s.error=e.status===401?'Your session ended. Sign in again to continue.':e.message;if(e.status===401){s.user=null;s.account.send('expire')}}
+  catch(e){s.flow.send('fail');s.error=errorCode(e)==='AUTH_REQUIRED'?'Your session ended. Sign in again to continue.':e.message;if(errorCode(e)==='AUTH_REQUIRED'){s.user=null;s.account.send('expire')}}
   if(ob===s)obRender();return;
  }
  if(!obValid())return;s.step++;
@@ -290,7 +289,7 @@ const REVEAL='.op-stat,.platform-card,.panel,.home-feature,.pb-reveal,.op-scoreb
 let revealWindow=0;const revealIO='IntersectionObserver' in window?new IntersectionObserver(entries=>{let i=0;for(const e of entries){if(!e.isIntersecting)continue;const el=e.target;revealIO.unobserve(el);el.style.transitionDelay=Math.min(i++,5)*70+'ms';el.classList.add('pb-rv-in');setTimeout(()=>{el.classList.remove('pb-rv','pb-rv-in');el.style.transitionDelay=''},900)}},{rootMargin:'0px 0px -8% 0px',threshold:.08}):null;
 function armReveal(){revealWindow=performance.now()+2500}
 function applyReveal(root=document){
- if(!revealIO||reduced.matches||performance.now()>revealWindow||html.classList.contains('in-frame'))return;
+ if(!revealIO||motionOff()||performance.now()>revealWindow||html.classList.contains('in-frame'))return;
  const fold=innerHeight;
  for(const el of root.querySelectorAll(REVEAL)){if(el.dataset.rv)continue;el.dataset.rv='1';const r=el.getBoundingClientRect();if(r.top<fold||r.height===0||el.closest('dialog')||el.parentElement?.closest('.pb-rv'))continue;el.classList.add('pb-rv');revealIO.observe(el)}
 }
@@ -302,7 +301,7 @@ function enhanceLanding(){
  const how=content.querySelector('.ld-how');if(!how||how.dataset.pb)return;how.dataset.pb='1';
  const stage=how.querySelector('.ld-stage'),steps=[...how.querySelectorAll('.ld-step')];
  const set=i=>{stage.dataset.active=String(i);steps.forEach((s,k)=>s.classList.toggle('is-active',k===i))};
- set(0);if(reduced.matches||!('IntersectionObserver' in window)){steps.forEach(s=>s.classList.add('is-active'));stage.dataset.active='2';return}
+ set(0);if(motionOff()||!('IntersectionObserver' in window)){steps.forEach(s=>s.classList.add('is-active'));stage.dataset.active='2';return}
  how.classList.add('ld-js');howIO?.disconnect();
  howIO=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting)set(steps.indexOf(e.target))},{rootMargin:'-45% 0px -45% 0px'});
  steps.forEach(s=>howIO.observe(s));
@@ -318,24 +317,16 @@ export function odometer(el,from,to){
  const w=Math.max(a.length,b.length),pa=a.padStart(w,' '),pb=b.padStart(w,' ');
  el.setAttribute('aria-label',b);
  el.innerHTML='<span class="pb-odo" aria-hidden="true">'+[...pb].map((c,i)=>{const isD=/\d/.test(c)&&/\d/.test(pa[i]);if(!isD)return '<span class="pb-odo-col"><span>'+(c===' '?'':c)+'</span></span>';const s=+pa[i],e=+c,n=(e-s+10)%10;return '<span class="pb-odo-col" data-n="'+n+'">'+Array.from({length:n+1},(_,k)=>'<span>'+((s+k)%10)+'</span>').join('')+'</span>'}).join('')+'</span>';
- if(reduced.matches){el.textContent=b;return}
+ if(motionOff()){el.textContent=b;return}
  requestAnimationFrame(()=>requestAnimationFrame(()=>{for(const col of el.querySelectorAll('.pb-odo-col[data-n]'))col.style.transform='translateY(-'+col.dataset.n+'em)'}));
  setTimeout(()=>{if(el.isConnected&&el.getAttribute('aria-label')===b){el.textContent=b;el.removeAttribute('aria-label')}},700);
 }
 function enhanceScores(){
- for(const el of content.querySelectorAll('.op-scoreboard .nfl-match-team strong')){
-  const side=el.closest('.nfl-match-team')?.classList.contains('away')?'away':'home',key=location.hash+'|'+side,txt=el.textContent.trim();
-  if(!/^\d+(\.\d+)?$/.test(txt)){lastScores.delete(key);continue}
-  const prev=lastScores.get(key);lastScores.set(key,txt);
-  if(prev&&prev!==txt&&!el.querySelector('.pb-odo'))odometer(el,prev,txt);
- }
+ // Score roll-up, semantic flash, and underline grow are handled centrally by workspace-motion.ts.
 }
 
 /* ======================= scheduling ======================= */
-let raf=0;
 // Entry point to the guided setup from the Leagues page (the plain forms stay available)
 function enhanceLeagues(){const form=content.querySelector('form[data-platform-form="create-league"]');if(!form||content.querySelector('.pb-setup-cta'))return;const cols=form.closest('.platform-columns')||form;cols.insertAdjacentHTML('beforebegin','<a class="pb-setup-cta" href="#setup"><span><strong>Guided setup</strong><small>Create or join a league one step at a time</small></span><span aria-hidden="true">&rarr;</span></a>')}
 let rvTimer=0;function enhanceAll(){enhancePlayers();enhanceLeagues();enhanceLanding();enhanceScores();clearTimeout(rvTimer);rvTimer=setTimeout(applyReveal,400)}
-new MutationObserver(()=>{cancelAnimationFrame(raf);raf=requestAnimationFrame(enhanceAll)}).observe(content,{childList:true,subtree:true});
-addEventListener('hashchange',()=>requestAnimationFrame(enhanceAll));
-enhanceAll();
+afterRender(enhanceAll);

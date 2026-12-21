@@ -1,104 +1,905 @@
-import { animate, stagger, hover, inView } from 'motion';
+import { animate, stagger, inView, scroll } from 'motion';
+import { motionOff, onMotionChange } from './motion-prefs';
 
-// Motion enhances the existing DOM; data and interactions do not depend on it.
-const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-const active = new Set<ReturnType<typeof animate>>();
+// Playbook motion orchestrator: high-density, monochrome, compositor-only (transform & opacity),
+// strictly gated by motionOff() (prefers-reduced-motion: reduce OR html[data-motion="off"]).
+const PB_EASE = [0.22, 1, 0.36, 1] as const;
+const active = new Map<ReturnType<typeof animate>, (() => void) | undefined>();
+const activeNumeric = new Map<
+  string,
+  {
+    el: HTMLElement;
+    control: ReturnType<typeof animate>;
+    lastRendered: string;
+    finalize: (writeFinal: boolean) => void;
+  }
+>();
 const revealed = new WeakSet<Element>();
-const ease = [0.16, 1, 0.3, 1] as const;
-let lastContext = '';
-let gestureCleanup: (() => void)[] = [];
-let visualCleanup: (() => void)[] = [];
+const pillMemory = new Map<string, { x: number; y: number; w: number; h: number }>();
+const valueMemory = new Map<string, number>();
 
-function bindGestures() {
-  gestureCleanup.forEach(cleanup => cleanup());
-  gestureCleanup = [];
-  const buttons = document.querySelectorAll<HTMLElement>('.button, .assistant-trigger, .home-cta, .nav-link, .league-button');
-  gestureCleanup.push(hover(buttons, element => {
-    if (reduced.matches) return;
-    track(animate(element, { y: -2 }, { duration: 0.18, ease }));
-    return () => track(animate(element, { y: 0 }, { duration: 0.2, ease }));
-  }));
+let lastRouteContext = '';
+let routeCleanups: (() => void)[] = [];
+let heroScrollCleanups: (() => void)[] = [];
+let rotatorCleanup: (() => void) | null = null;
+
+function track(control: ReturnType<typeof animate>, onCancel?: () => void) {
+  active.set(control, onCancel);
+  control.then(() => active.delete(control)).catch(() => active.delete(control));
+  return control;
 }
 
-function track(control: ReturnType<typeof animate>) {
-  active.add(control);
-  control.then(() => active.delete(control));
+function cancelAllActive() {
+  for (const [control, onCancel] of [...active]) {
+    active.delete(control);
+    try { control.cancel(); } catch {}
+    try { onCancel?.(); } catch {}
+  }
+  active.clear();
+  for (const entry of [...activeNumeric.values()]) {
+    try { entry.finalize(true); } catch {}
+  }
+  activeNumeric.clear();
 }
 
+/* ============================================================================
+   1. Ambient loop pause controller (IntersectionObserver + visibilitychange)
+   ============================================================================ */
+const loopElements = new Set<HTMLElement>();
+const loopVisible = new WeakMap<Element, boolean>();
+const loopIO =
+  typeof IntersectionObserver !== 'undefined'
+    ? new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            loopVisible.set(entry.target, entry.isIntersecting);
+            syncLoopElement(entry.target as HTMLElement);
+          }
+        },
+        { threshold: 0.01 }
+      )
+    : null;
+
+function syncLoopElement(el: HTMLElement) {
+  const vis = loopVisible.has(el) ? loopVisible.get(el) : true;
+  const paused = motionOff() || document.hidden || !vis;
+  el.classList.toggle('pb-paused', paused);
+}
+
+function syncAllLoops() {
+  for (const el of [...loopElements]) {
+    if (!el.isConnected) {
+      loopIO?.unobserve(el);
+      loopElements.delete(el);
+      continue;
+    }
+    syncLoopElement(el);
+  }
+}
+
+function registerAmbientLoops() {
+  for (const el of [...loopElements]) {
+    if (!el.isConnected) {
+      loopIO?.unobserve(el);
+      loopElements.delete(el);
+    }
+  }
+  for (const el of document.querySelectorAll<HTMLElement>(
+    '.pb-banner-drift, .pb-banner-beam, .pb-marquee-track, .nfl-game.is-live .nfl-live'
+  )) {
+    if (loopElements.has(el)) continue;
+    loopElements.add(el);
+    loopVisible.set(el, true);
+    loopIO?.observe(el);
+    syncLoopElement(el);
+  }
+}
+
+document.addEventListener('visibilitychange', syncAllLoops);
+
+/* ============================================================================
+   2. Sliding active indicator (desktop nav, mobile tab bar, segmented controls)
+   ============================================================================ */
+const SEG_SELECTORS =
+  '#navigation, .m-tabbar, .tabs, .pb-seg, .segmented, .position-filter-tabs, .league-view-tabs, .player-card-tabs, .ob-authseg, .ghost-preview-nav > nav';
+
+function activeItemIn(container: HTMLElement): HTMLElement | null {
+  if (container.id === 'navigation') {
+    return (
+      container.querySelector<HTMLElement>(':scope > a[aria-current="page"]') ||
+      container.querySelector<HTMLElement>(':scope > .taskbar-menu > summary[aria-current="page"]')
+    );
+  }
+  if (container.classList.contains('m-tabbar')) {
+    return (
+      container.querySelector<HTMLElement>(':scope > a[aria-current="page"]') ||
+      container.querySelector<HTMLElement>(':scope > a.is-current')
+    );
+  }
+  return container.querySelector<HTMLElement>(
+    ':scope > .active, :scope > [aria-pressed="true"], :scope > [aria-selected="true"], :scope > [aria-current="page"]'
+  );
+}
+
+function pillKey(container: HTMLElement): string {
+  if (container.id) return '#' + container.id;
+  if (container.classList.contains('m-tabbar')) return '.m-tabbar';
+  const label = container.getAttribute('aria-label');
+  if (label) return label;
+  const samplePage = container.closest('[data-sample-page]')?.getAttribute('data-sample-page');
+  return samplePage ? `${samplePage}:${container.className}` : container.className;
+}
+
+function syncSlidingPills() {
+  const off = motionOff();
+  for (const container of document.querySelectorAll<HTMLElement>(SEG_SELECTORS)) {
+    const cs = getComputedStyle(container);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || container.offsetWidth === 0) continue;
+    const isNav = container.id === 'navigation' || container.classList.contains('m-tabbar');
+    if (!isNav) container.classList.add('pb-seg-host');
+
+    let pill = container.querySelector<HTMLElement>(':scope > .pb-slide-pill');
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.className = 'pb-slide-pill';
+      pill.setAttribute('aria-hidden', 'true');
+      container.prepend(pill);
+    }
+
+    const activeEl = activeItemIn(container);
+    if (!activeEl) {
+      container.classList.remove('pb-has-pill');
+      pill.style.opacity = '0';
+      continue;
+    }
+
+    const cRect = container.getBoundingClientRect();
+    const aRect = activeEl.getBoundingClientRect();
+    if (aRect.width === 0 || aRect.height === 0) continue;
+
+    const next = {
+      x: aRect.left - cRect.left + container.scrollLeft,
+      y: aRect.top - cRect.top + container.scrollTop,
+      w: aRect.width,
+      h: aRect.height,
+    };
+
+    const key = pillKey(container);
+    const prev = pillMemory.get(key);
+    const sig = `${next.x.toFixed(1)},${next.y.toFixed(1)},${next.w.toFixed(1)},${next.h.toFixed(1)}`;
+
+    container.classList.add('pb-has-pill');
+    pill.style.opacity = '1';
+
+    if (pill.dataset.sig === sig) continue;
+    pill.dataset.sig = sig;
+    pill.style.left = `${next.x}px`;
+    pill.style.top = `${next.y}px`;
+    pill.style.width = `${next.w}px`;
+    pill.style.height = `${next.h}px`;
+
+    if (
+      !off &&
+      prev &&
+      (Math.abs(prev.x - next.x) > 1 || Math.abs(prev.y - next.y) > 1 || Math.abs(prev.w - next.w) > 1)
+    ) {
+      const dx = prev.x - next.x;
+      const dy = prev.y - next.y;
+      const sx = Math.max(0.25, prev.w / Math.max(1, next.w));
+      track(
+        animate(
+          pill,
+          {
+            transform: [
+              `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scaleX(${sx.toFixed(4)})`,
+              'translate3d(0px, 0px, 0) scaleX(1)',
+            ],
+          },
+          { duration: 0.24, ease: PB_EASE }
+        )
+      );
+    }
+
+    pillMemory.set(key, next);
+  }
+}
+
+/* ============================================================================
+   3. FLIP reorder (table sort/filter on Players/Lab/Standings + Team lineup swaps)
+   ============================================================================ */
+type FlipEntry = { top: number; left: number; slot?: string };
+let flipSnapshot: { at: number; kind: 'table' | 'lineup'; map: Map<string, FlipEntry>; starterIds?: Set<string> } | null = null;
+
+function rowKey(row: Element): string | null {
+  const detail =
+    row.querySelector<HTMLElement>('[data-detail]')?.dataset.detail ||
+    row.querySelector<HTMLElement>('[data-native-info]')?.dataset.nativeInfo;
+  if (detail) return detail;
+  const firstCell = row.querySelector('td strong, td button, td, strong');
+  const txt = firstCell?.textContent?.trim();
+  return txt ? txt.slice(0, 48) : null;
+}
+
+function captureFlip(kind: 'table' | 'lineup') {
+  if (motionOff()) {
+    flipSnapshot = null;
+    return;
+  }
+  const map = new Map<string, FlipEntry>();
+  const selector =
+    kind === 'lineup'
+      ? '#content .nfl-roster-row, #content .roster-slot, #content .saved-roster-row'
+      : '#content table tbody tr';
+  const starterIds = kind === 'lineup' ? new Set<string>() : undefined;
+  for (const row of document.querySelectorAll<HTMLElement>(selector)) {
+    const key = rowKey(row);
+    if (!key) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.height === 0 && rect.width === 0) continue;
+    const slot = row.getAttribute('data-position') || row.querySelector('.slot-label, .saved-slot')?.textContent?.trim() || '';
+    map.set(key, { top: rect.top, left: rect.left, slot });
+    if (starterIds && slot !== 'BN') starterIds.add(key);
+  }
+  if (map.size > 0) {
+    flipSnapshot = { at: performance.now(), kind, map, starterIds };
+  }
+}
+
+function playFlip() {
+  if (!flipSnapshot) return;
+  const snap = flipSnapshot;
+  if (motionOff() || performance.now() - snap.at > 900) {
+    flipSnapshot = null;
+    return;
+  }
+
+  const selector =
+    snap.kind === 'lineup'
+      ? '#content .nfl-roster-row, #content .roster-slot, #content .saved-roster-row'
+      : '#content table tbody tr';
+  const rows = [...document.querySelectorAll<HTMLElement>(selector)];
+  let animated = 0;
+  let changed = false;
+
+  for (const row of rows) {
+    const key = rowKey(row);
+    if (!key) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.height === 0 && rect.width === 0) continue;
+    const prev = snap.map.get(key);
+    const slot = row.getAttribute('data-position') || row.querySelector('.slot-label, .saved-slot')?.textContent?.trim() || '';
+
+    if (prev) {
+      const dx = prev.left - rect.left;
+      const dy = prev.top - rect.top;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        changed = true;
+        animated++;
+        track(
+          animate(
+            row,
+            {
+              transform: [
+                `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`,
+                'translate3d(0px, 0px, 0)',
+              ],
+            },
+            { duration: 0.24, ease: PB_EASE }
+          )
+        );
+      }
+    } else if (snap.kind === 'lineup' && slot !== 'BN') {
+      // Newly landed starter swapped in from bench: flip-in + magnet-land (transform + opacity only)
+      changed = true;
+      animated++;
+      track(
+        animate(
+          row,
+          {
+            opacity: [0.45, 1],
+            transform: [
+              'translate3d(0px, 10px, 0) scale(1.022)',
+              'translate3d(0px, 0px, 0) scale(1)',
+            ],
+          },
+          { duration: 0.26, ease: PB_EASE }
+        )
+      );
+    } else if (snap.kind === 'table' && animated < 18) {
+      // Newly filtered-in row
+      changed = true;
+      animated++;
+      track(
+        animate(
+          row,
+          {
+            opacity: [0.4, 1],
+            transform: ['translate3d(0px, 6px, 0)', 'translate3d(0px, 0px, 0)'],
+          },
+          { duration: 0.2, ease: PB_EASE }
+        )
+      );
+    }
+  }
+
+  if (changed || rows.length !== snap.map.size) {
+    flipSnapshot = null;
+  }
+}
+
+// Capture right before user clicks/changes that trigger lineup swaps or table sort/filter.
+// Check lineup triggers BEFORE table filter/sort triggers so swap buttons inside [data-position] rows never misclassify.
+document.addEventListener(
+  'click',
+  (e) => {
+    const t = e.target as Element | null;
+    if (!t) return;
+    if (
+      t.closest(
+        '[data-sample="swap"], [data-swap], [data-replace], [data-native-destination], [data-native-undo], #reset-lineup'
+      )
+    ) {
+      captureFlip('lineup');
+    } else if (
+      t.closest(
+        'button[data-sort], th[data-sort], .column-sort, button[data-position], .pos-seg button, [data-native-position], [data-pb-quick], [data-sample="sort-name"], [data-sample="sort-points"], #reset-player-filters, [data-native-clear], [data-prev], [data-next]'
+      )
+    ) {
+      captureFlip('table');
+    }
+  },
+  true
+);
+document.addEventListener(
+  'change',
+  (e) => {
+    const t = e.target as Element | null;
+    if (!t) return;
+    if (t.closest('.nfl-lineup-form select')) {
+      captureFlip('lineup');
+    } else if (
+      t.closest('#nfl-team, #availability, #player-health, #saved-availability, #saved-player-sort, [data-sentence]')
+    ) {
+      captureFlip('table');
+    }
+  },
+  true
+);
+document.addEventListener(
+  'submit',
+  (e) => {
+    if ((e.target as Element | null)?.matches?.('[data-sample-form="lineup"]')) {
+      captureFlip('lineup');
+    }
+  },
+  true
+);
+document.addEventListener('playbook:flip-capture', (e) => {
+  const kind = (e as CustomEvent)?.detail?.kind === 'lineup' ? 'lineup' : 'table';
+  captureFlip(kind);
+});
+document.addEventListener('playbook:flip-play', () => {
+  playFlip();
+});
+
+/* ============================================================================
+   4. rAF-coalesced cursor spotlight (rect measured on enter/resize/scroll ONLY)
+   ============================================================================ */
+const SPOT_SELECTOR =
+  '.panel, .pb-panel, .platform-card, .stat-card, .op-stat, .ld-tile, .nfl-roster-row, .saved-roster-row, .nfl-duel-row, .duel-row';
+const finePointer =
+  typeof matchMedia === 'function' ? matchMedia('(hover: hover) and (pointer: fine)') : null;
+
+let spotEl: HTMLElement | null = null;
+let spotRect: DOMRect | null = null;
+let spotRaf = 0;
+let spotX = 0;
+let spotY = 0;
+
+function measureSpot() {
+  spotRect = spotEl && spotEl.isConnected ? spotEl.getBoundingClientRect() : null;
+}
+
+function flushSpot() {
+  spotRaf = 0;
+  if (!spotEl || !spotRect || motionOff()) return;
+  spotEl.style.setProperty('--pb-mx', `${(spotX - spotRect.left).toFixed(1)}px`);
+  spotEl.style.setProperty('--pb-my', `${(spotY - spotRect.top).toFixed(1)}px`);
+}
+
+function bindSpotlight() {
+  document.addEventListener(
+    'pointerover',
+    (e) => {
+      if (motionOff() || !finePointer?.matches) return;
+      const target = (e.target as Element | null)?.closest<HTMLElement>(
+        `${SPOT_SELECTOR}, table tbody tr.pb-row-spot`
+      );
+      if (target && target !== spotEl) {
+        spotEl = target;
+        measureSpot();
+      }
+    },
+    { passive: true }
+  );
+  document.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!spotEl || motionOff() || !finePointer?.matches) return;
+      spotX = e.clientX;
+      spotY = e.clientY;
+      if (!spotRaf) spotRaf = requestAnimationFrame(flushSpot);
+    },
+    { passive: true }
+  );
+  document.addEventListener(
+    'pointerout',
+    (e) => {
+      if (!e.relatedTarget) {
+        spotEl = null;
+        spotRect = null;
+      }
+    },
+    { passive: true }
+  );
+  window.addEventListener('resize', measureSpot, { passive: true });
+  window.addEventListener('scroll', measureSpot, { passive: true });
+}
+bindSpotlight();
+
+function tagSpotlightTargets() {
+  for (const el of document.querySelectorAll<HTMLElement>(SPOT_SELECTOR)) {
+    if (!el.classList.contains('pb-spot')) el.classList.add('pb-spot');
+  }
+  for (const tr of document.querySelectorAll<HTMLElement>('#content table tbody tr')) {
+    if (!tr.classList.contains('pb-row-spot')) tr.classList.add('pb-row-spot');
+  }
+}
+
+/* ============================================================================
+   5. Click ripple (CSS custom props --rx / --ry, compositor-only animation)
+   ============================================================================ */
+const RIPPLE_SELECTOR =
+  '.button, .pb-btn, .pb-chip, .tab, .tabs > button, .segmented > button, .pb-seg > button, .theme-toggle, .motion-toggle, .assistant-trigger, .search-trigger, .nfl-row-action, #navigation > a, .m-tabbar > a';
+
+document.addEventListener('pointerdown', (e) => {
+  if (motionOff() || e.button > 0) return;
+  const host = (e.target as Element | null)?.closest<HTMLElement>(RIPPLE_SELECTOR);
+  if (!host || (host as HTMLButtonElement).disabled) return;
+  host.classList.add('pb-ripple-host');
+  const rect = host.getBoundingClientRect();
+  const span = document.createElement('span');
+  span.className = 'pb-ripple';
+  span.setAttribute('aria-hidden', 'true');
+  span.style.setProperty('--rx', `${(e.clientX - rect.left).toFixed(1)}px`);
+  span.style.setProperty('--ry', `${(e.clientY - rect.top).toFixed(1)}px`);
+  host.append(span);
+  const cleanup = () => span.remove();
+  span.addEventListener('animationend', cleanup, { once: true });
+  setTimeout(cleanup, 520);
+});
+
+/* ============================================================================
+   6. Honest change-only number roll-up + green/red flash + underline grow
+   ============================================================================ */
+const NUMERIC_RE = /^[+-]?\d+(\.\d+)?$/;
+
+function triggerFlash(el: HTMLElement, dir: 'up' | 'down'): number {
+  el.classList.add('pb-flash-host');
+  el.classList.remove('pb-flash-up', 'pb-flash-down');
+  // Force restart only on real value change
+  void el.offsetWidth;
+  el.classList.add(dir === 'up' ? 'pb-flash-up' : 'pb-flash-down');
+  return window.setTimeout(() => el.classList.remove('pb-flash-up', 'pb-flash-down'), 820);
+}
+
+function trackNumericValue(key: string, el: HTMLElement, underline?: HTMLElement | null) {
+  const raw = el.textContent?.trim() || '';
+  const existing = activeNumeric.get(key);
+  // Ignore our own in-flight interpolated frame on the same DOM node.
+  if (existing && existing.el === el && raw === existing.lastRendered) return;
+
+  if (existing) {
+    // Superseding an active roll-up: cancel the old animation without clobbering the new authoritative text.
+    existing.finalize(existing.el !== el);
+    try { existing.control.cancel(); } catch {}
+    active.delete(existing.control);
+    activeNumeric.delete(key);
+  }
+
+  if (!NUMERIC_RE.test(raw)) {
+    valueMemory.delete(key);
+    return;
+  }
+  const next = Number(raw);
+  if (!Number.isFinite(next)) return;
+  const prev = valueMemory.get(key);
+  valueMemory.set(key, next);
+
+  // First mount: NEVER count up from 0! Text stays at final value immediately.
+  if (prev === undefined || prev === next || motionOff()) return;
+
+  const dp = raw.includes('.') ? raw.split('.')[1].length : 0;
+  const plusPrefix = raw.startsWith('+') && next > 0;
+  const dir = next > prev ? 'up' : 'down';
+  const flashTimer = triggerFlash(el, dir);
+  let settled = false;
+
+  const record = {
+    el,
+    control: null as unknown as ReturnType<typeof animate>,
+    lastRendered: raw,
+    finalize(writeFinal: boolean) {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(flashTimer);
+      if (el.isConnected) {
+        if (writeFinal) el.textContent = raw;
+        el.classList.remove('pb-flash-up', 'pb-flash-down');
+      }
+      if (activeNumeric.get(key) === record) {
+        activeNumeric.delete(key);
+      }
+    },
+  };
+
+  const control = animate(prev, next, {
+    duration: 0.42,
+    ease: PB_EASE,
+    onUpdate: (latest) => {
+      if (settled || !el.isConnected) return;
+      if (motionOff()) {
+        record.finalize(true);
+        try { control.cancel(); } catch {}
+        return;
+      }
+      const formatted = (plusPrefix && latest > 0 ? '+' : '') + latest.toFixed(dp);
+      record.lastRendered = formatted;
+      el.textContent = formatted;
+    },
+    onComplete: () => {
+      record.finalize(true);
+    },
+  });
+
+  record.control = control;
+  activeNumeric.set(key, record);
+  track(control, () => record.finalize(true));
+
+  if (underline && underline.isConnected) {
+    track(
+      animate(
+        underline,
+        { transform: ['scaleX(0.35)', 'scaleX(1)'] },
+        { duration: 0.3, ease: PB_EASE }
+      )
+    );
+  }
+}
+
+function syncNumericChanges() {
+  const route = location.hash || '#home';
+  // Matchup scoreboard scores
+  for (const el of document.querySelectorAll<HTMLElement>('#content .nfl-score')) {
+    const team = el.closest('.nfl-match-team');
+    const side = team?.classList.contains('away') ? 'away' : 'home';
+    const ul = team?.querySelector<HTMLElement>('.nfl-underline');
+    trackNumericValue(`${route}|score|${side}`, el, ul);
+  }
+  // Live player points in Team / Matchup rows
+  for (const el of document.querySelectorAll<HTMLElement>('#content .nfl-points > strong')) {
+    const id = el.closest('.nfl-roster-row, .nfl-duel-player')?.querySelector<HTMLElement>('[data-detail]')?.dataset.detail;
+    if (id) trackNumericValue(`${route}|pts|${id}`, el);
+  }
+  // Stat cards (data-countup)
+  for (const el of document.querySelectorAll<HTMLElement>('#content .op-stat strong[data-countup]')) {
+    const label = el.closest('.op-stat')?.querySelector('.op-stat-label')?.textContent?.trim() || '';
+    if (label) trackNumericValue(`${route}|stat|${label}`, el);
+  }
+  // Projections & standings cells
+  for (const el of document.querySelectorAll<HTMLElement>('#content .model-points')) {
+    const id = el.closest('tr, .roster-slot')?.querySelector<HTMLElement>('[data-detail]')?.dataset.detail;
+    if (id) trackNumericValue(`${route}|proj|${id}`, el);
+  }
+}
+
+/* ============================================================================
+   7. Home headline rotator (discrete blur in/out, paused when hidden/offscreen)
+   ============================================================================ */
+function mountRotator() {
+  rotatorCleanup?.();
+  rotatorCleanup = null;
+  const host = document.querySelector<HTMLElement>('.pb-rotator[data-lines]');
+  if (!host) return;
+  let lines: string[] = [];
+  try { lines = JSON.parse(host.dataset.lines || '[]'); } catch { return; }
+  if (lines.length < 2) return;
+  const span = host.querySelector<HTMLElement>('.pb-rotator-text');
+  if (!span) return;
+
+  let index = 0;
+  let visible = true;
+  let outTimer = 0;
+  let intervalId = 0;
+
+  const io =
+    typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver((entries) => {
+          visible = entries[0]?.isIntersecting ?? true;
+        })
+      : null;
+  io?.observe(host);
+
+  const tick = () => {
+    if (motionOff() || document.hidden || !visible || !host.isConnected) return;
+    span.classList.remove('pb-flip-in');
+    span.classList.add('pb-flip-out');
+    outTimer = window.setTimeout(() => {
+      if (!span.isConnected || motionOff()) {
+        span.classList.remove('pb-flip-out', 'pb-flip-in');
+        return;
+      }
+      index = (index + 1) % lines.length;
+      span.textContent = lines[index];
+      span.classList.remove('pb-flip-out');
+      span.classList.add('pb-flip-in');
+    }, 180);
+  };
+
+  if (!motionOff()) {
+    intervalId = window.setInterval(tick, 4500);
+  }
+
+  rotatorCleanup = () => {
+    window.clearInterval(intervalId);
+    window.clearTimeout(outTimer);
+    io?.disconnect();
+    if (span.isConnected) {
+      span.classList.remove('pb-flip-in', 'pb-flip-out');
+      span.textContent = lines[0];
+    }
+  };
+}
+
+/* ============================================================================
+   8. Home hero scroll-scrubbed monochrome motion (motion.dev scroll())
+   ============================================================================ */
+function clearHeroScroll() {
+  for (const fn of heroScrollCleanups) {
+    try { fn(); } catch {}
+  }
+  heroScrollCleanups = [];
+}
+
+function mountHeroScroll(): (() => void)[] {
+  clearHeroScroll();
+  if (motionOff() || document.documentElement.classList.contains('in-frame')) return [];
+  const hero = document.querySelector<HTMLElement>('.ld-hero');
+  if (!hero) return [];
+  const cleanups: (() => void)[] = [];
+  const routesSvg = hero.querySelector<HTMLElement>('.ld-routes');
+  const copy = hero.querySelector<HTMLElement>('.op-hero-copy');
+  const phone = hero.querySelector<HTMLElement>('.op-phone-wrap');
+
+  if (routesSvg) {
+    cleanups.push(
+      scroll(
+        animate(routesSvg, {
+          transform: ['translate3d(0px, 0px, 0) scale(1)', 'translate3d(0px, -44px, 0) scale(1.06)'],
+          opacity: [0.35, 0.08],
+        }),
+        { target: hero, offset: ['start start', 'end start'] }
+      )
+    );
+  }
+  if (copy) {
+    cleanups.push(
+      scroll(
+        animate(copy, {
+          transform: ['translate3d(0px, 0px, 0)', 'translate3d(0px, -24px, 0)'],
+          opacity: [1, 0.55],
+        }),
+        { target: hero, offset: ['start start', 'end start'] }
+      )
+    );
+  }
+  if (phone) {
+    cleanups.push(
+      scroll(
+        animate(phone, {
+          transform: ['translate3d(0px, 0px, 0) scale(1)', 'translate3d(0px, -16px, 0) scale(0.97)'],
+        }),
+        { target: hero, offset: ['start start', 'end start'] }
+      )
+    );
+  }
+  heroScrollCleanups = cleanups;
+  return [clearHeroScroll];
+}
+
+/* ============================================================================
+   9. Shimmering text enhancer (staggered compositor-only opacity per char)
+   ============================================================================ */
+function enhanceShimmerText() {
+  const off = motionOff();
+  for (const el of document.querySelectorAll<HTMLElement>('.pb-shimmer-text')) {
+    if (off) {
+      if (el.dataset.shimmerRaw) {
+        el.textContent = el.dataset.shimmerRaw;
+        delete el.dataset.shimmerSplit;
+      }
+      continue;
+    }
+    if (el.dataset.shimmerSplit) continue;
+    const raw = el.textContent || '';
+    if (!raw.trim() || raw.length > 80) continue;
+    el.dataset.shimmerRaw = raw;
+    el.dataset.shimmerSplit = '1';
+    el.innerHTML =
+      [...raw]
+        .map((ch, i) => `<span class="pb-shimmer-char" aria-hidden="true" style="--sc-d:${i * 38}ms">${ch === ' ' ? '&nbsp;' : ch.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] || c))}</span>`)
+        .join('') + `<span class="sr-only">${raw.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] || c))}</span>`;
+  }
+}
+
+/* ============================================================================
+   10. Overlays & Route-enter staggered rise
+   ============================================================================ */
 function revealOverlays() {
-  for (const node of document.querySelectorAll<HTMLElement>('#drawer-root .overlay, #drawer-root .drawer, #modal-root .overlay, #modal-root .modal, .compare-bar, #saved-dialog, .taskbar-menu[open] .taskbar-popover')) {
+  if (motionOff()) return;
+  for (const node of document.querySelectorAll<HTMLElement>(
+    '#drawer-root .overlay, #drawer-root .drawer, #modal-root .overlay, #modal-root .modal, .compare-bar'
+  )) {
     if (revealed.has(node)) continue;
     revealed.add(node);
-    if (reduced.matches) continue;
-    if (node.classList.contains('taskbar-popover')) {
-      track(animate(node,{opacity:[0,1],y:[-4,0]},{duration:.14,ease}));
-    } else if (node.classList.contains('saved-dialog')) {
-      track(animate(node, { opacity: [0, 1], y: [8, 0] }, { duration: 0.16, ease }));
-    } else if (node.classList.contains('drawer')) {
-      track(animate(node, { opacity: [0, 1], x: [28, 0] }, { duration: 0.3, ease }));
+    if (node.classList.contains('drawer')) {
+      track(
+        animate(
+          node,
+          { opacity: [0, 1], transform: ['translate3d(24px, 0px, 0)', 'translate3d(0px, 0px, 0)'] },
+          { duration: 0.22, ease: PB_EASE }
+        )
+      );
     } else if (node.classList.contains('modal')) {
-      track(animate(node, { opacity: [0, 1], transform: ['translate(-50%, -48%) scale(0.985)', 'translate(-50%, -50%) scale(1)'] }, { duration: 0.24, ease }));
+      track(
+        animate(
+          node,
+          {
+            opacity: [0, 1],
+            transform: ['translate(-50%, -48%) scale(0.975)', 'translate(-50%, -50%) scale(1)'],
+          },
+          { duration: 0.2, ease: PB_EASE }
+        )
+      );
     } else if (node.classList.contains('compare-bar')) {
-      track(animate(node, { opacity: [0, 1], transform: ['translate(-50%, 10px)', 'translate(-50%, 0px)'] }, { duration: 0.22, ease }));
+      track(
+        animate(
+          node,
+          { opacity: [0, 1], transform: ['translate(-50%, 10px)', 'translate(-50%, 0px)'] },
+          { duration: 0.2, ease: PB_EASE }
+        )
+      );
     } else {
-      track(animate(node, { opacity: [0, 1] }, { duration: 0.18 }));
+      track(animate(node, { opacity: [0, 1] }, { duration: 0.16, ease: PB_EASE }));
     }
   }
 }
 
 function revealWorkspace() {
-  bindGestures();
-  const context = [document.querySelector('#page-label')?.textContent, document.querySelector('#league-label')?.textContent, (document.querySelector('#week-select') as HTMLSelectElement)?.value].join('|');
-  if (context !== lastContext) {
-    lastContext = context;
-    visualCleanup.forEach(cleanup => cleanup());
-    visualCleanup = [];
-    const feature = document.querySelector<HTMLElement>('.workspace-feature');
-    if(feature && !reduced.matches) {
-      track(animate(feature.querySelectorAll('.feature-index, .feature-story h2, .feature-story p, .feature-story > button'), { opacity:[0,1], y:[16,0] }, { duration:.55, delay:stagger(.07), ease }));
-      track(animate(feature.querySelectorAll('.feature-visual'), {opacity:[0,1], y:[12,0]}, {duration:.8,ease}));
-      const arc=feature.querySelector('.dial-arc');
-      if(arc) track(animate(arc,{opacity:[0,1]},{duration:1.1,ease}));
-      const players=feature.querySelectorAll('.field-player');
-      if(players.length) track(animate(players,{opacity:[0,1],y:[12,0]},{duration:.45,delay:stagger(.065),ease}));
-      const nodes=feature.querySelectorAll('.pipeline-node');
-      if(nodes.length) track(animate(nodes,{opacity:[0,1],x:[12,0]},{duration:.5,delay:stagger(.12),ease}));
-    }
-    for(const section of document.querySelectorAll<HTMLElement>('.home-feature, .home-close')) {
-      visualCleanup.push(inView(section, element => {
-        if(!reduced.matches) track(animate(element,{opacity:[.25,1],y:[24,0]},{duration:.7,ease}));
-      },{amount:.2}));
-    }
+  tagSpotlightTargets();
+  registerAmbientLoops();
+  enhanceShimmerText();
+  syncSlidingPills();
+  playFlip();
+  syncNumericChanges();
+  revealOverlays();
 
-    if (!reduced.matches) {
-      const homeItems = [...document.querySelectorAll<HTMLElement>('.home-nav, .home-edition, .home-kicker, .home-pitch h1, .home-pitch p, .home-entry, .home-foot, .ghost-intro h1, .ghost-intro p, .ghost-actions .button, .ghost-preview')];
-      if (homeItems.length) track(animate(homeItems, { opacity: [0, 1], y: [18, 0] }, { duration: 0.65, delay: stagger(0.07), ease }));
-      const heading = document.querySelector<HTMLElement>('.page-heading');
-      if (heading) track(animate(heading, { opacity: [0, 1], y: [14, 0] }, { duration: 0.4, ease }));
-      const cards = [...document.querySelectorAll<HTMLElement>('#content .stat-card')];
-      if (cards.length) track(animate(cards, { opacity: [0, 1], y: [18, 0] }, { duration: 0.45, delay: stagger(0.055), ease }));
-      const panels = [...document.querySelectorAll<HTMLElement>('#content .main-grid > .panel, #content .main-grid > div > .panel, #content .overview-chart, #content .table-panel, #content .bottom-grid > .panel')];
-      if (panels.length) track(animate(panels, { opacity: [0, 1], y: [16, 0] }, { duration: 0.5, delay: stagger(0.045, { startDelay: 0.1 }), ease }));
-      const matchup = document.querySelector('.duel-board');
-      if (matchup) track(animate(matchup, { opacity: [0, 1], y: [10, 0] }, { duration: 0.35, ease }));
+  const routeContext = [
+    location.hash || '#home',
+    document.querySelector('#league-label')?.textContent,
+    (document.querySelector('#week-select') as HTMLSelectElement)?.value,
+    document.documentElement.dataset.workspace,
+  ].join('|');
+
+  if (routeContext !== lastRouteContext) {
+    lastRouteContext = routeContext;
+    routeCleanups.forEach((fn) => fn());
+    routeCleanups = [];
+    mountRotator();
+
+    if (!motionOff() && !document.documentElement.classList.contains('in-frame')) {
+      routeCleanups.push(...mountHeroScroll());
+
+      // Staggered route-enter rise: starts from visible-ish opacity (0.4) with tiny 8px offset <= 240ms
+      // so First Contentful Paint is never delayed and total settle <= 300ms.
+      const enterTargets = [
+        ...document.querySelectorAll<HTMLElement>(
+          '#content .page-heading, #content .platform-heading, #content .op-stats:not(.is-empty), #content .nfl-match-header, #content .pb-marquee-host, #content .week-strip, #content .stats-grid > .stat-card, #content .pb-panel, #content .panel, #content .platform-card, #content .duel-board'
+        ),
+      ]
+        .filter((el) => !el.closest('dialog') && el.offsetParent !== null)
+        .slice(0, 8);
+
+      if (enterTargets.length) {
+        track(
+          animate(
+            enterTargets,
+            {
+              opacity: [0.45, 1],
+              transform: ['translate3d(0px, 8px, 0)', 'translate3d(0px, 0px, 0)'],
+            },
+            { duration: 0.22, delay: stagger(0.024), ease: PB_EASE }
+          )
+        );
+      }
+
+      for (const section of document.querySelectorAll<HTMLElement>('.ld-section, .ld-close')) {
+        // Avoid dipping already-visible sections to opacity 0.55 on mount; only animate below the fold.
+        if (section.getBoundingClientRect().top < window.innerHeight * 0.92) continue;
+        routeCleanups.push(
+          inView(
+            section,
+            (el) => {
+              if (!motionOff()) {
+                track(
+                  animate(
+                    el,
+                    {
+                      opacity: [0.55, 1],
+                      transform: ['translate3d(0px, 14px, 0)', 'translate3d(0px, 0px, 0)'],
+                    },
+                    { duration: 0.28, ease: PB_EASE }
+                  )
+                );
+              }
+            },
+            { amount: 0.12 }
+          )
+        );
+      }
     }
   }
-  // Animate only newly mounted rows; score refreshes never hide or block controls.
-  const rows = [...document.querySelectorAll<HTMLElement>('.duel-row, .standings-table tbody tr, .workspace-jump, .saved-roster-row')].filter(node => !revealed.has(node));
-  rows.forEach(node => revealed.add(node));
-  if (rows.length && !reduced.matches) track(animate(rows, { opacity: [0, 1], y: [5, 0] }, { duration: 0.25, delay: stagger(0.015), ease }));
-  revealOverlays();
 }
 
+let syncRaf = 0;
+function scheduleSync() {
+  cancelAnimationFrame(syncRaf);
+  syncRaf = requestAnimationFrame(revealWorkspace);
+}
 
-// Filtering, sorting, watchlisting, and typing do not restart workspace entrances.
 document.addEventListener('gridiron:render', revealWorkspace);
 document.addEventListener('gridiron:platform-mounted', revealWorkspace);
+document.addEventListener('playbook:after-render', revealWorkspace);
+document.addEventListener('gridiron:content', scheduleSync);
 document.addEventListener('gridiron:overlay', revealOverlays);
-reduced.addEventListener('change', () => {
-  if (reduced.matches) {
-    for (const control of active) control.complete();
-    active.clear();
+window.addEventListener('hashchange', scheduleSync);
+window.addEventListener('resize', () => {
+  pillMemory.clear();
+  syncSlidingPills();
+});
+document.addEventListener('click', (e) => {
+  if ((e.target as Element | null)?.closest?.(`${SEG_SELECTORS}, button, a`)) {
+    requestAnimationFrame(syncSlidingPills);
   }
 });
+
+onMotionChange((off) => {
+  if (off) {
+    cancelAllActive();
+    clearHeroScroll();
+    routeCleanups.forEach((fn) => fn());
+    routeCleanups = [];
+    rotatorCleanup?.();
+    rotatorCleanup = null;
+  } else {
+    mountRotator();
+    if (!document.documentElement.classList.contains('in-frame')) {
+      routeCleanups.push(...mountHeroScroll());
+    }
+  }
+  syncAllLoops();
+  enhanceShimmerText();
+  syncSlidingPills();
+});
+
 revealWorkspace();

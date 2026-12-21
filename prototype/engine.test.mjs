@@ -10,7 +10,7 @@ assert.throws(()=>scoreStats({passYards:1}));
 const games=roundRobin(['a','b','c','d'],3);assert.equal(games.length,6);assert.equal(new Set(games.map(g=>[g.home,g.away].sort().join(':'))).size,6);
 assert.equal(roundRobin(['a','b','c'],3).length,3);
 const db=openDatabase(':memory:'),server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin=`http://127.0.0.1:${server.address().port}`,api=createApi(db,{origin});server.on('request',(q,s)=>api(q,s,new URL(q.url,origin)));
-const cookie={};for(const [i,id] of ['a','b','c','d','outsider'].entries()){const token=String(i+1).repeat(64);db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(id,id+'@example.test','unused','USER',1,Date.now());db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),id,Date.now()+3600000);cookie[id]='pb_session='+token;}
+const cookie={};for(const [i,id] of ['a','b','c','d','outsider'].entries()){const token=String(i+1).repeat(64);db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(id,id+'@example.test','unused','USER',1,Date.now());db.prepare('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),id,Date.now()+3600000);cookie[id]='pb_session='+token;}
 async function call(path,data,user='a'){const r=await fetch(origin+'/api'+path,{method:data===undefined?'GET':'POST',headers:{Cookie:cookie[user],Origin:origin,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return {status:r.status,body:await r.json()};}
 async function league(name,users=['a','b']){const l=(await call('/leagues',{name})).body;for(const u of users.slice(1))assert.equal((await call('/leagues/join',{code:l.code},u)).status,200);return {...l,base:'/leagues/'+l.id};}
 try{
@@ -25,6 +25,7 @@ try{
  d=(await call(l.base+'/draft-state')).body.draft;
  assert.equal((await call(l.base+'/draft-pick',{revision:d.revision,player:'allen'},'b')).status,403);
  const duplicate=await Promise.all([call(l.base+'/draft-pick',{revision:d.revision,player:'allen'}),call(l.base+'/draft-pick',{revision:d.revision,player:'allen'})]);assert.deepEqual(duplicate.map(r=>r.status).sort(),[200,409]);
+ assert.equal(duplicate.find(r=>r.status===409).body.code,'CONFLICT_DRAFT_REVISION');
  assert.equal((await call(l.base+'/draft-pick',{revision:d.revision,player:'gibbs'})).status,409);
  d=(await call(l.base+'/draft-state')).body.draft;
  assert.equal((await call(l.base+'/draft-control',{revision:d.revision,action:'pause'})).status,200);
@@ -49,7 +50,9 @@ try{
  const batch={week:1,provider:'Synthetic integration-test fixture, not NFL results',version:'v1',asOf:new Date(Date.now()-1000).toISOString(),rows:{allen:{...zero,passYards:100}}};
  assert.equal((await call(s.base+'/stat-import',batch,'b')).status,403);
  assert.equal((await call(s.base+'/stat-import',batch)).status,200);
- let v=(await call(s.base+'/season')).body;assert.equal(v.schedule[0].homeScore,null,'missing player stats stay unavailable');
+ let v=(await call(s.base+'/season')).body;assert.deepEqual(v.limits,{maxTeams:12,rosterSize:16});
+ assert.deepEqual((await call(s.base+'/season-export')).body.limits,v.limits);
+ assert.equal(v.schedule[0].homeScore,null,'missing player stats stay unavailable');
  assert.equal((await call(s.base+'/playoffs',{teams:2})).status,409);
  assert.equal((await call(s.base+'/stat-import',batch)).status,409,'source versions immutable');
  batch.version='v2';batch.rows.jackson={...zero,passYards:200};assert.equal((await call(s.base+'/stat-import',batch)).status,200);

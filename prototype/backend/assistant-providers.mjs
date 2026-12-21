@@ -22,8 +22,6 @@ export function credentialKey(env=process.env,local={}){
 }
 
 export function createModelCredentials(db,{getKey,now=()=>Date.now(),fetcher=fetch,origin='http://127.0.0.1:4173'}={}){
- db.exec('CREATE TABLE IF NOT EXISTS assistant_credentials(user_id TEXT PRIMARY KEY,provider TEXT NOT NULL,model TEXT NOT NULL,secret TEXT NOT NULL,hint TEXT NOT NULL,source TEXT NOT NULL,updated INTEGER NOT NULL)');
- db.exec('CREATE TABLE IF NOT EXISTS assistant_oauth(user_id TEXT PRIMARY KEY,verifier TEXT NOT NULL,created INTEGER NOT NULL)');
  const key=async()=>{const k=await getKey();if(!k)fail(503,'Connecting your own model needs PLAYBOOK_CREDENTIAL_KEY (64 hex characters) in the server’s private .env.local.');return k};
  const encrypt=async text=>{const k=await key(),iv=randomBytes(12),c=createCipheriv('aes-256-gcm',k,iv),body=Buffer.concat([c.update(text,'utf8'),c.final()]);return Buffer.concat([iv,c.getAuthTag(),body]).toString('base64')};
  const decrypt=async text=>{const k=await key(),b=Buffer.from(text,'base64'),d=createDecipheriv('aes-256-gcm',k,b.subarray(0,12));d.setAuthTag(b.subarray(12,28));return Buffer.concat([d.update(b.subarray(28)),d.final()]).toString('utf8')};

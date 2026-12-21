@@ -1,3 +1,4 @@
+import {leagueLimits} from './league-format.mjs';
 // Secretary actions. The model may only *suggest* a change in plain terms (player names, a
 // slot, a bid, a team label). This file matches those words to real players, checks the
 // league's current state, and builds the exact request the user's browser will send to the
@@ -5,7 +6,7 @@
 // or a request body, and nothing is saved here.
 import {randomUUID} from 'node:crypto';
 import {findPlayers} from './assistant-language.mjs';
-import {positions as rosterPositions} from './league-workspace.mjs';
+import {createCatalogIndex} from './catalog-index.mjs';
 
 export const ACTION_TYPES=['lineup','waiver_claim','trade_offer'];
 const MAX_ACTIONS=3;
@@ -33,6 +34,7 @@ function slotFor(input,slots,position,lineupRows){
  * Returns {proposals, problems}. Each proposal carries the exact browser request.
  */
 export function planActions(db,user,league,actions,{now=()=>Date.now()}={}){
+ const rosterPositions=createCatalogIndex(db).all();
  const problems=[],proposals=[];
  if(!league?.context){if(actions?.length)problems.push('Select a saved league in the assistant so I can prepare changes.');return {proposals,problems};}
  const list=(Array.isArray(actions)?actions:[]).filter(a=>a&&ACTION_TYPES.includes(a.type)).slice(0,MAX_ACTIONS);
@@ -45,6 +47,7 @@ export function planActions(db,user,league,actions,{now=()=>Date.now()}={}){
  const label=id=>`Team ${members.indexOf(id)+1}`;
  const rosterOf=owner=>all('SELECT player FROM ownership WHERE league_id=? AND user_id=?',leagueId,owner).map(r=>({id:r.player,name:known(r.player)?.name||r.player,position:known(r.player)?.position||rosterPositions[r.player]||null}));
  const mine=context.roster;
+ const {rosterSize}=leagueLimits({format:context});
  // League rule: a player in any open week's lineup must be benched before a drop or trade.
  const started=new Set(exists('league_weeks')?all('SELECT x.player FROM lineups x JOIN league_weeks w ON w.league=x.league AND w.week=x.week WHERE x.league=? AND w.locks_at>?',leagueId,now()).map(r=>r.player):[]);
  const startedNames=list=>list.filter(p=>started.has(p.id)).map(p=>p.name);
@@ -84,7 +87,7 @@ export function planActions(db,user,league,actions,{now=()=>Date.now()}={}){
    if(bid>context.faabRemaining){problems.push(`A $${bid} bid is more than your remaining $${context.faabRemaining} FAAB.`);continue}
    let drop=null;
    if(a.drop){drop=pick(a.drop,mine);if(!drop){problems.push(`I couldn't find "${String(a.drop).slice(0,40)}" on your roster to drop.`);continue}}
-   else if(mine.length>=16){problems.push(`Your roster is full (16). Tell me who to drop for ${p.name}.`);continue}
+   else if(mine.length>=rosterSize){problems.push(`Your roster is full (${rosterSize}). Tell me who to drop for ${p.name}.`);continue}
    if(drop&&started.has(drop.id)){problems.push(`${drop.name} is in an open week's lineup. Bench them first (I can prepare that), then the claim can drop them.`);continue}
    proposals.push({id:randomUUID(),kind:'waiver_claim',title:`Waiver claim: ${p.name}`,
     lines:[`Add ${p.name}${p.position?' ('+p.position+')':''}`,`Bid $${bid} of your $${context.faabRemaining} FAAB`,drop?`Drop ${drop.name} if the claim wins`:'No drop'],
@@ -100,6 +103,9 @@ export function planActions(db,user,league,actions,{now=()=>Date.now()}={}){
    if(!give.length||!take.length){problems.push('A trade offer needs at least one player on each side.');continue}
    if(give.some(x=>!x)){problems.push('One of the players you would give is not on your roster.');continue}
    if(take.some(x=>!x)){problems.push(`One of the players you asked for is not on ${label(recipient)}'s roster.`);continue}
+   if(mine.length-give.length+take.length>rosterSize||theirs.length-take.length+give.length>rosterSize){
+    problems.push('Ownership or roster limits changed');continue;
+   }
    const locked=startedNames([...give,...take]);
    if(locked.length){problems.push(`${locked.join(' and ')} ${locked.length>1?'are':'is'} in an open week's lineup, and league rules require benching before a trade.`);continue}
    proposals.push({id:randomUUID(),kind:'trade_offer',title:`Trade offer to ${label(recipient)}`,

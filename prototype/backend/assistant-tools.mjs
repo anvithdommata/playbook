@@ -1,11 +1,13 @@
-import {leagueFormat} from './league-format.mjs';
+import {leagueFormat,leagueLimits} from './league-format.mjs';
 import {tool} from '@langchain/core/tools';
-import {positions,slots} from './league-workspace.mjs';
+import {createCatalogIndex} from './catalog-index.mjs';
+import {slots} from './league-workspace.mjs';
 import {PPR} from './league-engine.mjs';
 
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status,safe:true});};
 // Each tool closes over the authenticated user. No tool accepts an owner or league override.
 export function assistantTools(db,user,payload,snapshot){
+ const positions=createCatalogIndex(db).all();
  if(payload.playerIds!==undefined&&(!Array.isArray(payload.playerIds)||payload.playerIds.length>10||payload.playerIds.some(id=>typeof id!=='string'||id.length>80)))fail(400,'Invalid player selection');
  if(payload.week!==undefined&&!['string','number'].includes(typeof payload.week))fail(400,'Invalid week');
  const week=payload.week===undefined?Number(snapshot.week):Number(payload.week);
@@ -26,7 +28,7 @@ export function assistantTools(db,user,payload,snapshot){
   const lock=exists('league_weeks')?db.prepare('SELECT locks_at FROM league_weeks WHERE league=? AND week=?').get(payload.leagueId,week)?.locks_at:null;
   const season=exists('seasons')?db.prepare('SELECT year,archived FROM seasons WHERE league=?').get(payload.leagueId):null;
   const match=exists('matchups')?db.prepare('SELECT home,away,stage FROM matchups WHERE league=? AND week=? AND (home=? OR away=?)').get(payload.leagueId,week,user.id,user.id):null;
-  context={name:league.name,team:label(user.id),week,season:season?.year??null,archived:!!season?.archived,scoring:{format:'PPR',weights:PPR},faabRemaining:league.faab,rosterLimit:16,roster,lineup,reserves,slots:activeSlots,scoringConfig:format.scoringConfig,emptySlots:Object.keys(activeSlots).filter(s=>!lineup.some(p=>p.slot===s)),lockAt:lock?new Date(lock).toISOString():null,lockState:!lock?'not_configured':lock<=Date.now()?'locked':'open',matchup:match?{home:label(match.home),away:label(match.away),stage:match.stage}:null,newsStatus:'not_connected',gameStatus:'not_connected',rosterSource:'Saved native league ownership and week-specific lineups; no external league sync.'};
+  context={name:league.name,team:label(user.id),week,season:season?.year??null,archived:!!season?.archived,scoring:{format:'PPR',weights:PPR},faabRemaining:league.faab,rosterLimit:leagueLimits({format}).rosterSize,roster,lineup,reserves,slots:activeSlots,scoringConfig:format.scoringConfig,emptySlots:Object.keys(activeSlots).filter(s=>!lineup.some(p=>p.slot===s)),lockAt:lock?new Date(lock).toISOString():null,lockState:!lock?'not_configured':lock<=Date.now()?'locked':'open',matchup:match?{home:label(match.home),away:label(match.away),stage:match.stage}:null,newsStatus:'not_connected',gameStatus:'not_connected',rosterSource:'Saved native league ownership and week-specific lineups; no external league sync.'};
  }
  const matching=(!context||context.week===Number(snapshot.week)&&context.season===Number(snapshot.season));
  const projection=p=>Number.isFinite(p?.[payload.source==='sleeper'?'sleeper':'playbook'])?p[payload.source==='sleeper'?'sleeper':'playbook']:null;

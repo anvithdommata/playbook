@@ -1,4 +1,4 @@
-Playbook UI kit attributions (dist/ui-kit.js, dist/stat-cards.js, dist/opero.css)
+Playbook UI kit attributions (dist/ui-kit.js, dist/stat-cards.js; styles formerly in dist/opero.css now live in dist/app.css)
 
 No component source code was copied from the libraries below. Each behaviour was
 re-implemented in vanilla JavaScript/CSS for Playbook's non-React pages, using the

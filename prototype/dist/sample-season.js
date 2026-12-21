@@ -27,7 +27,8 @@ export function makeSeason(key, count, players, homeRoster, homeStarters) {
 
 // Recalculate only the editable home team; all other supplied fictional scores stay frozen.
 export function practiceSeason(base, workspace, players, week) {
- const sum=(ids,metric)=>{const values=ids.map(metric);return values.length===7&&values.every(Number.isFinite)?Math.round(values.reduce((a,b)=>a+b,0)*10)/10:null;};
+ const expected=base.slots?Object.keys(base.slots).length:7;
+ const sum=(ids,metric)=>{const values=ids.map(metric);return values.length===expected&&values.every(Number.isFinite)?Math.round(values.reduce((a,b)=>a+b,0)*10)/10:null;};
  const teams=base.teams.map(t=>({...t,wins:0,losses:0,ties:0,pf:0,pa:0,played:0}));
  let incomplete=0;
  const weeks=base.weeks.map(w=>{
@@ -43,9 +44,18 @@ export function practiceSeason(base, workspace, players, week) {
  const metric=id=>players.find(p=>p.id===id)?.projection;
  const current=weeks.find(w=>w.week===week);
  const game=current?.games.find(g=>g.a===0||g.b===0);
- const opponent=current?.opponentLineup||base.weeks.at(-1).opponentLineup;
- return {teams,weeks,incomplete,opponentLineup:opponent,standings:[...teams].sort((a,b)=>b.wins-a.wins||b.pf-a.pf),lineup,
+ const opponent=Array.isArray(workspace.opponentStarters)&&workspace.opponentStarters.length?workspace.opponentStarters:(current?.opponentLineup||base.weeks.at(-1).opponentLineup);
+ return {
+  teams,weeks,incomplete,opponentLineup:opponent,standings:[...teams].sort((a,b)=>b.wins-a.wins||b.pf-a.pf),lineup,
   values:lineup.map(id=>current?current.points[id]:metric(id)),
   home:current?current.score:sum(lineup,metric),away:game?(game.a===0?game.away:game.home):sum(opponent,metric),
-  opponent:game?teams[game.a===0?game.b:game.a].name:teams[1].name,final:!!current};
+  opponent:game?teams[game.a===0?game.b:game.a].name:teams[1].name,final:!!current,
+  weekNotStated:!!base.weekNotStated,
+  slots:base.slots||null,
+  screenshotPlayers:base.screenshotPlayers||null,
+  teamCode:base.teamCode||null,
+  opponentCode:base.opponentCode||null,
+  opponentFictional:!!base.opponentFictional,
+  scoring:base.scoring||'PPR'
+ };
 }

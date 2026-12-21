@@ -5,14 +5,14 @@ import {openDatabase} from './backend/db.mjs';
 import {createApi} from './backend/api.mjs';
 import {scoreStats} from './backend/league-engine.mjs';
 import {specialWeights} from './backend/league-format.mjs';
-import {positions} from './backend/league-workspace.mjs';
+import {createCatalogIndex} from './backend/catalog-index.mjs';
 const db=openDatabase(':memory:');
 const server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const origin=`http://127.0.0.1:${server.address().port}`,api=createApi(db,{origin});
 server.on('request',(q,s)=>api(q,s,new URL(q.url,origin)));
 for(const [i,id] of ['a','b','outsider'].entries()){
  db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(id,id+'@example.test','unused','USER',1,Date.now());
- const token=String(i+1).repeat(64);db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),id,Date.now()+60000);
+ const token=String(i+1).repeat(64);db.prepare('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),id,Date.now()+60000);
 }
 const cookies={a:'pb_session='+'1'.repeat(64),b:'pb_session='+'2'.repeat(64),outsider:'pb_session='+'3'.repeat(64)};
 async function call(path,data,user='a',requestOrigin=origin){const r=await fetch(origin+'/api'+path,{method:data===undefined?'GET':'POST',headers:{Cookie:cookies[user],Origin:requestOrigin,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return {status:r.status,body:await r.json()};}
@@ -24,8 +24,8 @@ try{
  assert.equal((await call(base+'/roster-format',config,'b')).status,403);
  assert.equal((await call(base+'/roster-format',{...config,irSlots:'2'})).status,400);
  assert.equal((await call(base+'/roster-format',config)).status,200);
- w=(await call(base+'/workspace')).body;assert.equal(Object.keys(w.startingSlots).length,9);assert.equal(Object.keys(w.slots).length,11);assert.equal(w.rosterLimit,16);
- positions.test_k='K';positions.test_def='DEF';
+ w=(await call(base+'/workspace')).body;assert.equal(Object.keys(w.startingSlots).length,9);assert.equal(Object.keys(w.slots).length,11);assert.equal(w.rosterLimit,16);assert.deepEqual(w.limits,{maxTeams:12,rosterSize:16});
+ createCatalogIndex(db).add([{id:'test_k',position:'K'},{id:'test_def',position:'DEF'}]);
  for(const id of ['allen','gibbs','test_k','test_def'])db.prepare('INSERT INTO ownership VALUES(?,?,?)').run(l.id,id,'a');
  assert.equal((await call(base+'/roster-format',config)).status,409);
  await call(base+'/week-lock',{week:1,locksAt:new Date(Date.now()+600000).toISOString()});

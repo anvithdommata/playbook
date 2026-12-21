@@ -27,9 +27,24 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run check:api
+        env:
+          NODE_OPTIONS: --import ./test-fixtures/offline.mjs
+      - run: npm run check:backend
+        env:
+          NODE_OPTIONS: --import ./test-fixtures/offline.mjs
       - run: npm run check:engine
+        env:
+          NODE_OPTIONS: --import ./test-fixtures/offline.mjs
       - run: npm run check:workspace
+        env:
+          NODE_OPTIONS: --import ./test-fixtures/offline.mjs
       - run: npm run check:identity
+        env:
+          NODE_OPTIONS: --import ./test-fixtures/offline.mjs
       - run: npm run check:backup
+        env:
+          NODE_OPTIONS: --import ./test-fixtures/offline.mjs
       - run: npm run check:assistant
+        env:
+          NODE_OPTIONS: --import ./test-fixtures/offline.mjs
       - run: npm run check:ui

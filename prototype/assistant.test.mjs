@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import './assistant-cli-providers.test.mjs';
 import {openDatabase} from './backend/db.mjs';
 import {createAssistant} from './backend/assistant.mjs';
 import {ChatGoogle} from '@langchain/google';

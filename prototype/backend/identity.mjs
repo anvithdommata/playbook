@@ -3,8 +3,6 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 export function totp(secret,step=Math.floor(Date.now()/30000),digits=6){const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(step));const mac=createHmac('sha1',secret).update(counter).digest(),offset=mac[mac.length-1]&15;return String((mac.readUInt32BE(offset)&0x7fffffff)%10**digits).padStart(digits,'0');}
 function base32(bytes){const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';let bits=0,value=0,result='';for(const byte of bytes){value=(value<<8)|byte;bits+=8;while(bits>=5){result+=alphabet[(value>>>(bits-5))&31];bits-=5;}}if(bits)result+=alphabet[(value<<(5-bits))&31];return result;}
 export function createIdentity(db,{one,all,run,fail,transaction,audit,hashPassword,checkPassword,sendMail,origin,mfaKey=process.env.MFA_ENCRYPTION_KEY}){
- db.exec(`CREATE TABLE IF NOT EXISTS identity_tokens(hash TEXT PRIMARY KEY,owner TEXT,purpose TEXT,expires INTEGER);
- CREATE TABLE IF NOT EXISTS mfa(owner TEXT PRIMARY KEY,secret TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,last_step INTEGER NOT NULL DEFAULT -1);`);
  const key=typeof mfaKey==='string'&&/^[a-f0-9]{64}$/i.test(mfaKey)?Buffer.from(mfaKey,'hex'):null;
  const encrypt=secret=>{const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv),encrypted=Buffer.concat([cipher.update(secret),cipher.final()]);return Buffer.concat([iv,cipher.getAuthTag(),encrypted]).toString('base64');};
  const decrypt=value=>{if(!key)fail(503,'MFA encryption key is not configured');const bytes=Buffer.from(value,'base64'),cipher=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));cipher.setAuthTag(bytes.subarray(12,28));return Buffer.concat([cipher.update(bytes.subarray(28)),cipher.final()]);};

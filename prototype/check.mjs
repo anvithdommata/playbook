@@ -21,13 +21,15 @@ for (const csv of [
 const {importedSampleCatalog}=await import('./dist/sample-catalog.js');
 const fixturePlayers=importedSampleCatalog;
 const starting = leagues.syndicate.starters;
+assert.equal(starting.length, 9);
 assert.ok(validLineup(starting, 'syndicate'));
-const outside=leagues.dynasty.starters[0];
-assert.equal(validLineup([outside,...starting.slice(1)], 'syndicate'), false);
-assert.equal(validLineup([...starting.slice(0,6),starting[0]], 'syndicate'), false);
-assert.equal(validLineup([...starting.slice(0,6),starting[0]], 'syndicate'), false, 'QB cannot fill FLEX');
-assert.ok(leagues.syndicate.roster.every(id=>fixturePlayers.find(p=>p.id===id).team==='CAR'));
-assert.ok(leagues.dynasty.roster.every(id=>fixturePlayers.find(p=>p.id===id).team==='GB'));
+const outside = leagues.syndicate.opponentRoster[0];
+assert.equal(validLineup([outside, ...starting.slice(1)], 'syndicate'), false);
+assert.equal(validLineup([...starting.slice(0, 6), starting[0], starting[7], starting[8]], 'syndicate'), false, 'QB cannot fill FLEX');
+assert.equal(validLineup([...starting.slice(0, 7), starting[8], starting[7]], 'syndicate'), false, 'K cannot fill D/ST');
+assert.equal(leagues.syndicate.teams, 12);
+assert.equal(leagues.syndicate.roster.length, 9);
+assert.ok(leagues.syndicate.opponentRoster.every(id => !leagues.syndicate.roster.includes(id)));
 assert.match(assistantAnswer('Give me my roster outlook'), /unavailable/i);
 assert.match(assistantAnswer('Compare Justin Jefferson and Garrett Wilson'), /4\.1 points higher/);
 assert.match(assistantAnswer('What changed since the last run?'), /No prior published forecast/);
@@ -36,11 +38,11 @@ console.log('Passed: CSV validation, eligible lineups, and grounded assistant ca
 
 
 for (const season of Object.values(seasons)) {
- assert.equal(season.weeks.length,7);assert.equal(season.teams.length,2);
+ assert.equal(season.weeks.length,7);assert.equal(season.teams.length,12);
  assert.ok(season.teams.every(t=>t.wins===0&&t.losses===0));
  assert.ok(season.weeks.every(w=>w.games.every(g=>g.home===null&&g.away===null)));
 }
-console.log('Passed: two-team fixtures retain missing historical scores rather than invented results.');
+console.log('Passed: 12-team PPR fixtures retain missing historical scores rather than invented results.');
 
 const {matchScore}=await import('./dist/search-utils.js');
 assert.ok(matchScore('pla','Players')<matchScore('pla','Display players'));

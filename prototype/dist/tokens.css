@@ -1,0 +1,63 @@
+/* Playbook design tokens: Option E "Monochrome Spaces". The one source of colour, type, radius and spacing.
+   Theme is set on <html data-theme="light|dark"> by the inline boot script and theme.js. */
+@font-face{font-family:'Playbook Sans';src:url('fonts/inter-variable.ttf') format('truetype');font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:'Playbook Serif';src:url('fonts/newsreader-variable-latin.woff2') format('woff2');font-weight:200 800;font-style:normal italic;font-display:swap}
+
+:root{
+  /* type */
+  --sans:'Playbook Sans',ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;
+  --serif:'Playbook Serif',Georgia,'Times New Roman',serif;
+  --mono:ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace;
+  --track-tight:-.02em;--track-display:-.045em;--track-caps:.09em;
+  --fs-cap:10.5px;--fs-xs:12px;--fs-sm:13.5px;--fs-md:14.5px;--fs-lg:17px;--fs-h3:17px;--fs-h2:24px;--fs-h1:76px;--fs-h1-m:52px;
+  /* shape + space */
+  --r-xs:5px;--r-sm:10px;--r-md:14px;--r-lg:18px;--r-xl:24px;--r-pill:999px;
+  --s-1:4px;--s-2:8px;--s-3:12px;--s-4:16px;--s-5:20px;--s-6:24px;--s-8:32px;--s-10:40px;--s-12:48px;
+  --page-max:1184px;--page-pad:48px;--tap:40px;
+  /* motion: house ease + sampled CSS linear() spring (motion.spring(0.28, 0.16)) */
+  --ease-out:cubic-bezier(.22,1,.36,1);
+  --ease:var(--ease-out);
+  --dur-1:120ms;--dur-2:220ms;--dur-3:320ms;
+  --spring-dur:550ms;
+  --spring-linear:linear(0,0.1303,0.3714,0.5988,0.7706,0.8839,0.9508,0.986,1.0018,1.0072,1.0075,1.0059,1.0041,1.0025,1.0013,1.0006,1,1);
+  --pb-mx:50%;--pb-my:50%;--pb-scroll:0;
+}
+
+:root,[data-theme=dark]{
+  color-scheme:dark;
+  --bg:#0a0a0a;--panel:#101010;--raise:#151515;--fg:#f2f2ee;--g1:#d0d0cb;--g3:#6e6e69;--mut:#8f8f89;--faint:#55554f;
+  --line:#212121;--line2:#323232;--soft:#1a1a1a;--pri:#f2f2ee;--pri-fg:#0a0a0a;--dotc:rgba(255,255,255,.08);
+  --up:#4ade80;--down:#f87171;--amber:#fbbf24;--amber-bg:#2a2108;--scrim:rgba(0,0,0,.62);--shadow:0 18px 50px rgba(0,0,0,.55);
+  --spot:rgba(255,255,255,.06);--ripple:rgba(255,255,255,.22);--beam:rgba(255,255,255,.26);--drift:rgba(255,255,255,.05);
+  /* positions: text colour; tag fill = 11% tint, border = 40% */
+  --pos-QB:#f9a8d4;--pos-RB:#5eead4;--pos-WR:#93c5fd;--pos-TE:#c4b5fd;--pos-K:#67e8f9;--pos-DEF:#bef264;--pos-FLEX:#d4d4d4;--pos-BN:#a3a3a3;
+  /* team-identity floor: dark team colours get an outline in dark mode so they keep >=3:1 against --panel */
+  --team-ring:rgba(255,255,255,.55);
+}
+[data-theme=light]{
+  color-scheme:light;
+  --bg:#f4f4f0;--panel:#fbfbf8;--raise:#fff;--fg:#111;--g1:#3a3a38;--g3:#8a8a84;--mut:#6b6b66;--faint:#a6a6a0;
+  --line:#e3e3dd;--line2:#cdcdc6;--soft:#ebebe5;--pri:#111;--pri-fg:#f4f4f0;--dotc:rgba(17,17,17,.10);
+  --up:#15803d;--down:#c62828;--amber:#b45309;--amber-bg:#fdf3e1;--scrim:rgba(17,17,17,.38);--shadow:0 18px 50px rgba(17,17,17,.16);
+  --spot:rgba(17,17,17,.045);--ripple:rgba(17,17,17,.16);--beam:rgba(17,17,17,.22);--drift:rgba(17,17,17,.04);
+  --pos-QB:#be185d;--pos-RB:#0f766e;--pos-WR:#1d4ed8;--pos-TE:#6d28d9;--pos-K:#0e7490;--pos-DEF:#4d7c0f;--pos-FLEX:#525252;--pos-BN:#737373;
+  --team-ring:rgba(17,17,17,.18);
+}
+
+/* Bklit chart variables, monochrome with semantic accents */
+:root,[data-theme]{
+  --background:var(--panel);--foreground:var(--fg);--muted-foreground:var(--mut);--border:var(--line2);
+  --chart-background:var(--panel);--chart-foreground:var(--fg);--chart-foreground-muted:var(--mut);--chart-label:var(--mut);
+  --chart-grid:var(--line);--chart-crosshair:var(--line2);--chart-tooltip-background:var(--raise);
+  --chart-line-primary:var(--fg);--chart-line-secondary:var(--faint);--chart-line-tertiary:var(--mut);
+  --chart-1:var(--fg);--chart-2:var(--mut);--chart-3:var(--faint);--chart-4:var(--g1);--chart-5:var(--line2);
+  --chart-indicator-color:var(--fg);--chart-indicator-secondary-color:var(--mut);
+  --chart-marker-background:var(--raise);--chart-marker-border:var(--line2);--chart-marker-foreground:var(--fg);
+  --chart-marker-badge-background:var(--pri);--chart-marker-badge-foreground:var(--pri-fg);
+  --chart-segment-background:var(--soft);--chart-segment-line:var(--line2);
+}
+
+/* Position scope: any element with data-position or a .p-XX class exposes --pc */
+.p-QB,[data-position=QB]{--pc:var(--pos-QB)}.p-RB,[data-position=RB]{--pc:var(--pos-RB)}.p-WR,[data-position=WR]{--pc:var(--pos-WR)}
+.p-TE,[data-position=TE]{--pc:var(--pos-TE)}.p-K,[data-position=K]{--pc:var(--pos-K)}.p-DEF,[data-position=DEF],[data-position=DST],[data-position="D/ST"]{--pc:var(--pos-DEF)}
+.p-FLEX,[data-position=FLEX]{--pc:var(--pos-FLEX)}.p-BN,[data-position=BN]{--pc:var(--pos-BN)}

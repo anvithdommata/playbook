@@ -41,6 +41,17 @@ export function teamPalette(team) {
   return TEAM_COLORS[t] || ['#374151', '#9CA3AF', '#FFFFFF'];
 }
 
+// Cached local portrait IDs present in dist/portraits/*.jpg so missing portraits never request a 404.
+export const LOCAL_PORTRAITS = new Set(['allen','bigsby','bijan','bowers','chase','cook','darnold','dell','downs','gibbs','jackson','jefferson','mcbride','mooney','otton','reed','shakir','sl_10212','sl_11157','sl_11370','sl_11581','sl_11583','sl_11600','sl_11626','sl_11646','sl_11648','sl_11806','sl_12113','sl_12473','sl_12482','sl_12501','sl_12504','sl_12526','sl_12531','sl_12797','sl_12829','sl_12884','sl_12939','sl_13013','sl_13074','sl_13179','sl_13210','sl_13353','sl_13415','sl_13770','sl_2505','sl_3239','sl_4144','sl_4274','sl_4490','sl_5850','sl_5957','sl_6175','sl_6540','sl_6804','sl_6828','sl_7531','sl_7559','sl_7594','sl_7618','sl_7694','sl_8116','sl_8147','sl_8160','sl_8167','sl_8168','sl_8204','sl_827','sl_9228','sl_9481','sl_9484','wilson']);
+
+export function hasLocalPortrait(id) {
+  return typeof id === 'string' && LOCAL_PORTRAITS.has(id);
+}
+
+export function localPortraitUrl(id) {
+  return hasLocalPortrait(id) ? `portraits/${esc(id)}.jpg` : null;
+}
+
 export function formatStatsBreakdown(stats) {
   if (!stats || typeof stats !== 'object') return '';
   const items = [];
