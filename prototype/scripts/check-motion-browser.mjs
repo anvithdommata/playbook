@@ -159,11 +159,13 @@ try {
       localStorage.setItem('pb-motion', 'off');
     });
     const page = await exerciseReducedSession(ctx, app.url, '(b) localStorage pb-motion=off');
-    // Toggle motion ON via UI button, verify persistence & fixed aria-label="Motion", then toggle back OFF
-    const toggle = page.locator('[data-motion-toggle]').first();
+    // Toggle motion ON via account menu UI button, verify persistence & fixed aria-label="Motion", then toggle back OFF
+    await page.locator('button.op-avatar').click();
+    const toggle = page.locator('.op-menu [data-motion-toggle]').first();
+    await toggle.waitFor({ state: 'visible', timeout: 5000 });
     await toggle.click();
     const afterOn = await page.evaluate(() => {
-      const btn = document.querySelector('[data-motion-toggle]');
+      const btn = document.querySelector('.op-menu [data-motion-toggle]');
       return {
         attr: document.documentElement.dataset.motion,
         stored: localStorage.getItem('pb-motion'),
@@ -177,7 +179,7 @@ try {
     assert.equal(afterOn.pressed, 'true', '(b) aria-pressed should be true when motion is on');
     await toggle.click();
     const afterOff = await page.evaluate(() => {
-      const btn = document.querySelector('[data-motion-toggle]');
+      const btn = document.querySelector('.op-menu [data-motion-toggle]');
       return {
         attr: document.documentElement.dataset.motion,
         stored: localStorage.getItem('pb-motion'),
@@ -197,7 +199,7 @@ try {
       const origSet = Storage.prototype.setItem;
       Storage.prototype.setItem = () => { throw new DOMException('QuotaExceededError'); };
       try {
-        const btn = document.querySelector('[data-motion-toggle]');
+        const btn = document.querySelector('.op-menu [data-motion-toggle]');
         btn.click(); // off -> on
         const onAttr = document.documentElement.dataset.motion;
         btn.click(); // on -> off
@@ -312,6 +314,8 @@ try {
     assert.equal(matchupCheck.away, 'Not supplied', '(d) settled away score must stay "Not supplied"');
 
     // S1: Disabling motion mid-flight during a numeric roll-up must settle to the authoritative final value (NOT revert to old score)
+    await page.locator('button.op-avatar').click();
+    await page.locator('.op-menu [data-motion-toggle]').waitFor({ state: 'visible', timeout: 5000 });
     const s1Result = await page.evaluate(async () => {
       const el = document.querySelector('#content .nfl-match-team.home .nfl-score');
       el.textContent = '130.7';
@@ -319,17 +323,18 @@ try {
       // Wait a couple frames so animate(124.2, 130.7) is in-flight
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const midText = el.textContent.trim();
-      // Disable motion mid-flight via the UI toggle
-      document.querySelector('[data-motion-toggle]').click();
+      // Disable motion mid-flight via the UI toggle in the account menu
+      document.querySelector('.op-menu [data-motion-toggle]').click();
       const immediateAfterOff = el.textContent.trim();
       const hasFlashAfterOff = el.classList.contains('pb-flash-up') || el.classList.contains('pb-flash-down');
       const animsAfterOff = document.getAnimations().length;
       await new Promise((r) => setTimeout(r, 450));
       const settledAfterOff = el.textContent.trim();
       // Restore motion ON for subsequent (c) checks
-      document.querySelector('[data-motion-toggle]').click();
+      document.querySelector('.op-menu [data-motion-toggle]').click();
       return { midText, immediateAfterOff, hasFlashAfterOff, animsAfterOff, settledAfterOff };
     });
+    await page.keyboard.press('Escape');
     assert.equal(s1Result.immediateAfterOff, '130.7', `S1: disabling motion mid-rollup must settle immediately to final 130.7 (mid=${s1Result.midText}, got ${s1Result.immediateAfterOff})`);
     assert.equal(s1Result.settledAfterOff, '130.7', `S1: score must remain 130.7 after settle (got ${s1Result.settledAfterOff})`);
     assert.equal(s1Result.hasFlashAfterOff, false, 'S1: transient flash class must be cleared on motion-off');

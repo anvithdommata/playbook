@@ -92,7 +92,7 @@ async function renderPlatform(prefetchedSession=null){
   else if(['draft','commish'].includes(page)&&state.dataMode==='saved'){
    if(!me)html=heading(page==='draft'?'Draft room':'League settings','Sign in to open your saved league tools.')+button('Sign in','account');
    else if(!league)html=heading('No saved league','Create or join a league first.')+button('Open leagues','leagues');
-   else {const d=await api(`/leagues/${league.id}/workspace?week=${state.week}`),catalog=await api('/catalog'),ps=[...players,...catalog.players.filter(p=>!players.some(x=>x.id===p.id)).map(p=>({...p,pos:p.position}))];html=heading(page==='draft'?'Draft room':'League settings',esc(league.name)+' | Saved league')+await enginePanel(league,me,ps,d.members,page==='draft'?'draft':'all');}
+   else {const d=await api(`/leagues/${league.id}/workspace?week=${state.week}`),catalog=await api('/catalog'),ps=[...players,...catalog.players.filter(p=>!players.some(x=>x.id===p.id)).map(p=>({...p,pos:p.position}))];html=heading(page==='draft'?'Draft room':'League settings',esc(league.name)+' | Saved league')+await enginePanel(league,me,ps,d.members,page==='draft'?'draft':'all',d.config);}
   }else html=page==='lab'?await projections():['leagues','transactions','commish'].includes(page)?await leagues(page):page==='draft'?draftPage():page==='admin'?await admin():account();
   if(page==='account'&&!devPreviewAuth)html+=await accountSecurity(me,{devPreviewAuth});
   if(epoch!==pageEpoch||!root.isConnected)return;root.innerHTML=html;

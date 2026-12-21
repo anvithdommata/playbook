@@ -21,7 +21,7 @@ export async function leagueWorkspace(league,user,players,initialWeek){
  ctx.data=d;contexts.set(league.id+':'+user.id,ctx);
  // ponytail: polling is scoped to an open workspace; use a shared event transport when deploying multiple API instances.
  timer=setInterval(()=>{if(!document.querySelector('#league-workspace')){clearInterval(timer);return;}if(!document.hidden)refreshMessages().catch(showError);},15000);
- return html+await enginePanel(league,user,players,d.members);
+ return html+await enginePanel(league,user,players,d.members,'all',d.config);
 }
 function showError(error){const el=document.querySelector('#platform-message');if(el)el.textContent=error.message;}
 async function refreshMessages(){const ctx=active();if(!ctx||!document.querySelector('#league-workspace'))return;const rows=await request(`/leagues/${ctx.league.id}/messages`);if(ctx!==active())return;const root=document.querySelector('#league-messages');if(!root)return;root.innerHTML=rows.map(m=>`<article><p><strong>${esc(ctx.data.members.find(t=>t.id===m.author)?.label||'Former member')}</strong> · ${esc(new Date(m.created).toLocaleString())}</p><p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(m.body)}</p>${!m.deleted&&m.author!==ctx.user.id?`<button class="button" data-engine-action="message-report" data-id="${m.id}">Report message</button><button class="button" data-engine-action="block-member" data-member="${esc(m.author)}" data-blocked="true">Hide this member</button>`:''}${!m.deleted&&(m.mine||ctx.league.manager)?`<button class="button" data-workspace-action="message-delete" data-id="${m.id}">Remove message</button>`:''}</article>`).join('')||'<p>No messages yet.</p>';}

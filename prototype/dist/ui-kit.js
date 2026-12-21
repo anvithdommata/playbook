@@ -170,37 +170,67 @@ const PERSON='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke
 function buildProfile(){
  const bar=document.querySelector('.taskbar-actions');if(!bar||bar.querySelector('.op-profile'))return;
  const wrap=document.createElement('div');wrap.className='op-profile';
- wrap.innerHTML=`<button type="button" class="op-avatar" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">${PERSON}</button><div class="op-menu" role="menu" aria-label="Account" hidden></div>`;
+ wrap.innerHTML=`<button type="button" class="op-avatar" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">${PERSON}</button><div class="op-menu" role="menu" aria-label="Account" hidden><div class="op-menu-account"></div><div class="op-menu-group op-menu-prefs"><button role="menuitem" tabindex="-1" class="op-menu-theme" data-theme-toggle></button><button role="menuitem" tabindex="-1" class="op-menu-motion" data-motion-toggle></button></div></div>`;
  bar.append(wrap);
- const btn=wrap.firstElementChild,menu=wrap.lastElementChild;
+ const btn=wrap.firstElementChild,menu=wrap.lastElementChild,accountSlot=menu.querySelector('.op-menu-account');
  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const syncAdminLink=user=>{const link=document.querySelector('#admin-link');if(link)link.hidden=user?.role!=='ADMIN'};
  const items=()=>[...menu.querySelectorAll('.op-role-btn:not(:disabled),[role=menuitem]:not(:disabled)')];
  const close=(focus=true)=>{menu.hidden=true;btn.setAttribute('aria-expanded','false');if(focus)btn.focus()};
- let session=null,failed=false,switching=false,switchError='',loadSeq=0;
+ let session=null,failed=false,switching=false,switchError='',loadSeq=0,lastAccountKey='';
 
  function syncMenuControls(){
   const light=document.documentElement.dataset.theme==='light';
   const themeBtn=menu.querySelector('[data-theme-toggle]');
-  if(themeBtn){themeBtn.textContent=light?'Dark':'Light';themeBtn.setAttribute('aria-label',`Switch to ${light?'dark':'light'} mode`)}
+  if(themeBtn){themeBtn.textContent=light?'Theme: Light':'Theme: Dark';themeBtn.setAttribute('aria-label',`Switch to ${light?'dark':'light'} mode`)}
   syncMotionToggleUI();
+ }
+
+ function captureMenuFocus(){
+  const a=document.activeElement;
+  if(!a||!menu.contains(a))return null;
+  if(a.matches('[data-dev-role]'))return `[data-dev-role="${CSS.escape(a.dataset.devRole)}"]`;
+  if(a.matches('[data-op-logout]'))return '[data-op-logout]';
+  if(a.matches('[data-theme-toggle]'))return '[data-theme-toggle]';
+  if(a.matches('[data-motion-toggle]'))return '[data-motion-toggle]';
+  if(a.matches('a[href]'))return `a[href="${CSS.escape(a.getAttribute('href'))}"]`;
+  return null;
+ }
+
+ function accountRenderKey(){
+  if(!session&&!failed)return 'loading';
+  const me=session?.user||null;
+  return JSON.stringify([Boolean(session?.devPreviewAuth),me?.email||'',me?.role||'',me?.verified??null,failed,switching,switchError]);
  }
 
  function renderMenu({focusRole='',focusFirst=false}={}){
   if(menu.hidden)return;
-  const me=session?.user||null,devPreview=Boolean(session?.devPreviewAuth);
-  const link=(href,label)=>`<a role="menuitem" tabindex="-1" href="${href}">${label}</a>`;
-  if(devPreview&&me){
-   const role=me.role==='ADMIN'?'ADMIN':'USER';
-   const isAdmin=role==='ADMIN';
-   const head=`<div class="op-menu-head"><span class="op-avatar static">${esc((me.email||'?')[0].toUpperCase())}</span><div class="op-menu-identity"><strong>${esc(me.email||'Local preview')}</strong><small class="op-menu-role-meta"><span class="op-role-badge">${esc(role)}</span><span>${isAdmin?'Admin view':'User view'}</span></small></div></div>`;
-   const roleSwitch=`<div class="op-menu-role"><span class="op-menu-role-label">Preview role</span><div class="op-role-switch" role="group" aria-label="Preview role"><button type="button" class="op-role-btn" data-dev-role="ADMIN" aria-pressed="${isAdmin?'true':'false'}" ${switching?'disabled':''}>Admin view</button><button type="button" class="op-role-btn" data-dev-role="USER" aria-pressed="${!isAdmin?'true':'false'}" ${switching?'disabled':''}>User view</button></div>${switching?'<p class="op-role-feedback" role="status">Switching view…</p>':switchError?`<p class="op-role-feedback is-error" role="alert">${esc(switchError)}</p>`:''}</div>`;
-   menu.innerHTML=head+roleSwitch+'<div class="op-menu-group">'+link('#account','Account')+link('#leagues','Your leagues')+link('#lab','Projection sources')+(isAdmin?link('#admin','Admin console'):'')+'</div><div class="op-menu-group">'+`<button role="menuitem" tabindex="-1" class="op-menu-theme" data-theme-toggle></button><button role="menuitem" tabindex="-1" class="op-menu-motion" data-motion-toggle></button>`+'</div>';
-  }else{
-   const head=me?`<div class="op-menu-head"><span class="op-avatar static">${esc((me.email||'?')[0].toUpperCase())}</span><div class="op-menu-identity"><strong>${esc(me.email||'Signed in')}</strong><small>${esc(me.role||'USER')}${me.verified===false?' · unverified':''}</small></div></div>`:`<div class="op-menu-head"><span class="op-avatar static">${PERSON}</span><div class="op-menu-identity"><strong>${failed?'Account status unavailable':'Not signed in'}</strong><small>${failed?'Could not reach the account service':'Sample demo works without an account'}</small></div></div>`;
-   menu.innerHTML=head+'<div class="op-menu-group">'+(me?link('#account','Account &amp; security')+link('#leagues','Your leagues'):link('#account','Sign in or create account'))+link('#lab','Projection sources')+(me?.role==='ADMIN'?link('#admin','Admin console'):'')+'</div><div class="op-menu-group">'+`<button role="menuitem" tabindex="-1" class="op-menu-theme" data-theme-toggle></button><button role="menuitem" tabindex="-1" class="op-menu-motion" data-motion-toggle></button>`+(me?`<button role="menuitem" tabindex="-1" data-op-logout>Sign out</button>`:'')+'</div>';
-  }
   syncMenuControls();
+  const nextKey=accountRenderKey();
+  const accountChanged=nextKey!==lastAccountKey;
+  if(accountChanged){
+   const activeWasInAccount=Boolean(document.activeElement&&accountSlot.contains(document.activeElement));
+   const savedFocus=activeWasInAccount?captureMenuFocus():null;
+   const me=session?.user||null,devPreview=Boolean(session?.devPreviewAuth);
+   const link=(href,label)=>`<a role="menuitem" tabindex="-1" href="${href}">${label}</a>`;
+   if(!session&&!failed){
+    accountSlot.innerHTML='<div class="op-menu-head"><span class="pb-shimmer-text">Checking account…</span></div>';
+   }else if(devPreview&&me){
+    const role=me.role==='ADMIN'?'ADMIN':'USER';
+    const isAdmin=role==='ADMIN';
+    const head=`<div class="op-menu-head"><span class="op-avatar static">${esc((me.email||'?')[0].toUpperCase())}</span><div class="op-menu-identity"><strong>${esc(me.email||'Local preview')}</strong><small class="op-menu-role-meta"><span class="op-role-badge">${esc(role)}</span><span>${isAdmin?'Admin view':'User view'}</span></small></div></div>`;
+    const roleSwitch=`<div class="op-menu-role"><span class="op-menu-role-label">Preview role</span><div class="op-role-switch" role="group" aria-label="Preview role"><button type="button" class="op-role-btn" data-dev-role="ADMIN" aria-pressed="${isAdmin?'true':'false'}" ${switching?'disabled':''}>Admin view</button><button type="button" class="op-role-btn" data-dev-role="USER" aria-pressed="${!isAdmin?'true':'false'}" ${switching?'disabled':''}>User view</button></div>${switching?'<p class="op-role-feedback" role="status">Switching view…</p>':switchError?`<p class="op-role-feedback is-error" role="alert">${esc(switchError)}</p>`:''}</div>`;
+    accountSlot.innerHTML=head+roleSwitch+'<div class="op-menu-group">'+link('#account','Account')+link('#leagues','Your leagues')+link('#lab','Projection sources')+(isAdmin?link('#admin','Admin console'):'')+'</div>';
+   }else{
+    const head=me?`<div class="op-menu-head"><span class="op-avatar static">${esc((me.email||'?')[0].toUpperCase())}</span><div class="op-menu-identity"><strong>${esc(me.email||'Signed in')}</strong><small>${esc(me.role||'USER')}${me.verified===false?' · unverified':''}</small></div></div>`:`<div class="op-menu-head"><span class="op-avatar static">${PERSON}</span><div class="op-menu-identity"><strong>${failed?'Account status unavailable':'Not signed in'}</strong><small>${failed?'Could not reach the account service':'Sample demo works without an account'}</small></div></div>`;
+    accountSlot.innerHTML=head+'<div class="op-menu-group">'+(me?link('#account','Account &amp; security')+link('#leagues','Your leagues'):link('#account','Sign in or create account'))+link('#lab','Projection sources')+(me?.role==='ADMIN'?link('#admin','Admin console'):'')+(me?`<button role="menuitem" tabindex="-1" data-op-logout>Sign out</button>`:'')+'</div>';
+   }
+   lastAccountKey=nextKey;
+   if(!focusRole&&!focusFirst&&activeWasInAccount){
+    const target=(savedFocus&&menu.querySelector(savedFocus))||items()[0];
+    if(target&&!target.disabled)target.focus();
+   }
+  }
   if(focusRole&&!switching){
    const canFocus=!document.activeElement||document.activeElement===document.body||wrap.contains(document.activeElement);
    if(canFocus)menu.querySelector(`[data-dev-role="${CSS.escape(focusRole)}"]`)?.focus();
@@ -225,8 +255,9 @@ function buildProfile(){
 
  async function open(){
   switchError='';
-  menu.innerHTML='<div class="op-menu-head"><span class="pb-shimmer-text">Checking account…</span></div>';menu.hidden=false;btn.setAttribute('aria-expanded','true');
-  await refreshSession({focusFirst:true,fresh:true});
+  menu.hidden=false;btn.setAttribute('aria-expanded','true');
+  renderMenu({focusFirst:true});
+  await refreshSession({focusFirst:false,fresh:true});
  }
 
  btn.addEventListener('click',()=>menu.hidden?open():close());
@@ -271,6 +302,7 @@ function buildProfile(){
   }
   refreshSession({fresh:true});
  });
+ document.addEventListener('keydown',e=>{if(!menu.hidden&&e.key==='Escape'){e.preventDefault();close()}});
  document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!wrap.contains(e.target))close(false)});
  addEventListener('hashchange',()=>{if(!menu.hidden)close(false)});
  refreshSession();

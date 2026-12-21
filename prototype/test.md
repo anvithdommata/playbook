@@ -19,8 +19,9 @@ compiles their findings and routes each one to the frontend or backend pipeline 
 - **Never** use the main checkout, its `data/` or `.env.local`. Never change the user's real accounts.
 - **Assistant prompts cost the user's real subscriptions** through the local CLIs. Tester B may send at
   most **one** short prompt in total. Tester A sends none.
-- Viewports: desktop **1280×800**, phone **390×844**. Themes: light and dark (header toggle).
-  Motion: on and off (header toggle), plus reduced motion where you can emulate it.
+- Viewports: desktop **1280×800**, phone **390×844**. Also check the header at **1024, 1440 and
+  1920** wide with motion on, using real pointer presses: no overlap, no size change on press, no lost click. Themes: light and dark (account menu).
+  Motion: on and off (account menu), plus reduced motion where you can emulate it.
 - After every route and every major action, capture: console errors and warnings, failed or 4xx/5xx
   network requests, horizontal overflow, clipped or overlapping text, controls with no accessible
   name, phone tap targets under 40px, and focus loss after re-render.
@@ -56,7 +57,7 @@ Run every section at 1280 light, 1280 dark, 390 light and 390 dark. Do motion-of
    - Every nav pill, plus the League submenu, navigates correctly. Exactly one `aria-current="page"`. The active pill slides between choices.
    - Search: the button and Ctrl+K open it; type, use arrow keys and Enter, close with Esc and by clicking outside.
    - Assistant split pill: the main part opens the drawer; the caret goes to `#account`. In the drawer, open and close only; send no prompt.
-   - The Motion toggle and the Dark/Light toggle persist across a reload.
+   - The Motion and Theme toggles (account menu) persist across a reload.
    - Account menu: it opens and shows the preview account and role. Use the Admin view / User view switch both ways: the Admin link and `#admin` appear and disappear without a full reload, and login/register/password/MFA/sign-out are hidden.
    - Skip link: the first Tab shows it, and Enter moves focus to `#content`.
 2. **Phone shell (390)**

@@ -41,6 +41,60 @@ try{
  assert.equal((await call(l.base+'/draft-pick',{revision:d.revision,player:'gibbs'},'b')).status,200,'snake reverses round two');
  d=(await call(l.base+'/draft-state')).body.draft;assert.equal((await call(l.base+'/draft-pick',{revision:d.revision,player:'cook'})).status,200);
  assert.equal((await call(l.base+'/draft-state')).body.draft.status,'COMPLETE');
+ const workspace=async league=>(await call(league.base+'/workspace')).body;
+ const published=await workspace(l);
+ const picks=db.prepare("SELECT * FROM audit WHERE league=? AND action='draft.pick'").all(l.id);
+ const rowIds={};
+ for(const [player,owner,automatic] of [['jackson','b',true],['allen','a',false]]){
+  const row=picks.find(r=>JSON.parse(r.detail).player===player);
+  rowIds[player]='audit-'+row.id;
+  const movement=published.movements.find(m=>m.id===rowIds[player]);
+  assert.equal(movement.owner,owner);
+  assert.ok(published.members.some(m=>m.id===movement.owner));
+  assert.equal(movement.automatic,automatic);
+  assert.equal(row.actor,automatic?'league-worker':owner);
+  assert.deepEqual(JSON.parse(row.detail),{league:l.id,player,owner,...(automatic?{automatic:true}:{})});
+  db.prepare('UPDATE audit SET detail=? WHERE id=?').run(JSON.stringify({league:l.id,player}),row.id);
+ }
+ assert.ok(!JSON.stringify(published.movements).includes('detail'));
+ const legacy=await workspace(l);
+ const legacyAllen=legacy.movements.find(m=>m.id===rowIds.allen);
+ assert.equal(legacyAllen.owner,'a');
+ assert.equal(legacyAllen.automatic,false);
+ const legacyPick=async ()=>(await workspace(l)).movements.find(m=>m.id===rowIds.jackson);
+ assert.equal((await legacyPick()).owner,'b');
+ const setPicks=picks=>db.prepare('UPDATE drafts SET state=? WHERE league=?').run(JSON.stringify({status:'COMPLETE',picks}),l.id);
+ const untagged={player:'jackson',owner:'a'},manual={player:'jackson',owner:'a',automatic:false},auto={player:'jackson',owner:'b',automatic:true};
+ setPicks([untagged,auto]);
+ assert.equal((await legacyPick()).owner,'b');
+ setPicks([untagged]);
+ assert.equal((await legacyPick()).owner,'a');
+ for(const history of [[manual],[auto,{...auto,owner:'a'}],[{player:'jackson',owner:'league-worker',automatic:true}],[]]){
+  setPicks(history);
+  const movement=await legacyPick();
+  assert.equal(movement.owner,null);
+  assert.equal(movement.ownerLabel,'Automatic pick');
+  assert.equal(movement.automatic,true);
+ }
+ // Corrupted audit detail or draft state must not crash workspace or leak 'league-worker'.
+ db.prepare('UPDATE drafts SET state=? WHERE league=?').run('[]',l.id);
+ assert.equal((await legacyPick()).owner,null);
+ db.prepare('UPDATE drafts SET state=? WHERE league=?').run('{broken',l.id);
+ assert.equal((await legacyPick()).owner,null);
+ db.prepare('DELETE FROM drafts WHERE league=?').run(l.id);
+ const jacksonRowId=Number(rowIds.jackson.slice(6));
+ db.prepare('UPDATE audit SET detail=? WHERE id=?').run(JSON.stringify({league:l.id,player:'jackson',owner:'league-worker'}),jacksonRowId);
+ assert.equal((await legacyPick()).owner,null);
+ assert.equal((await legacyPick()).ownerLabel,'Automatic pick');
+ for(const bad of ['{broken','[]','"str"']){
+  db.prepare('UPDATE audit SET detail=? WHERE id=?').run(bad,jacksonRowId);
+  const res=await call(l.base+'/workspace');
+  assert.equal(res.status,200);
+  const mv=res.body.movements.find(m=>m.id===rowIds.jackson);
+  assert.equal(mv.owner,null);
+  assert.equal(mv.ownerLabel,'Automatic pick');
+  assert.equal(mv.player,null);
+ }
  const s=await league('Sourced season');
  assert.equal((await call(s.base+'/season-create',{year:2026,weeks:1})).status,200);
  assert.equal((await call(s.base+'/season-create',{year:2026,weeks:1})).status,409);
@@ -81,6 +135,15 @@ try{
  await call(w.base+'/block-member',{member:'b',blocked:true});assert.equal((await call(w.base+'/messages')).body.length,0);await call(w.base+'/block-member',{member:'b',blocked:false});assert.equal((await call(w.base+'/messages')).body.length,1);
  await call('/board-notes',{player:'allen',tier:2,note:'Private test note'});assert.equal((await call('/board-notes')).body.length,1);assert.equal((await call('/board-notes',undefined,'b')).body.length,0);
  assert.equal((await call(w.base+'/roster-adjust',{player:'cook',owner:'b',reason:'Correct mistaken allocation'})).status,200);assert.equal((await call(w.base+'/roster-adjust',{player:'cook',owner:'a',reason:'Not a manager correction'},'b')).status,403);
+ assert.equal((await call(w.base+'/roster-adjust',{player:'cook',owner:null,reason:'Remove mistaken allocation'})).status,200);
+ db.prepare("INSERT INTO audit(actor,action,detail,created,league) VALUES('league-worker','worker.failure',?,?,?)").run(JSON.stringify({league:w.id,kind:'waiver'}),Date.now(),w.id);
+ const corrections=db.prepare("SELECT * FROM audit WHERE league=? AND action='roster.correction' ORDER BY id").all(w.id);
+ const activity=(await workspace(w)).movements;
+ assert.deepEqual(corrections.map(r=>r.actor),['a','a']);
+ assert.deepEqual(corrections.map(r=>activity.find(m=>m.id==='audit-'+r.id).owner),['b','a']);
+ assert.ok(activity.some(m=>m.type==='waiver.award' && m.owner==='a'));
+ assert.ok(!activity.some(m=>['waiver.resolve','worker.failure'].includes(m.type)));
+ assert.ok(!activity.some(m=>['league-worker','mail-worker'].includes(m.owner)));
  const catalogBatch={provider:'Synthetic test catalog, not a live feed',version:'test-catalog-v1',asOf:new Date(Date.now()-1000).toISOString(),players:[{id:'test_player',name:'Synthetic Test Player',position:'WR',team:'TEST'}]};
  assert.equal((await call('/admin/catalog',catalogBatch,'b')).status,403);db.prepare("UPDATE users SET role='ADMIN' WHERE id='a'").run();assert.equal((await call('/admin/catalog',catalogBatch)).status,201);assert.equal((await call('/catalog')).body.players.length,1);assert.equal((await call('/admin/catalog',catalogBatch)).status,409);assert.equal((await call('/admin/catalog',{...catalogBatch,version:'test-catalog-v2',players:[{...catalogBatch.players[0],position:'RB'}]})).status,409);
  assert.equal((await call(w.base+'/claims',{player:'test_player',bid:0},'b')).status,201);

@@ -16,6 +16,7 @@ const activeNumeric = new Map<
 >();
 const revealed = new WeakSet<Element>();
 const pillMemory = new Map<string, { x: number; y: number; w: number; h: number }>();
+const pillAnims = new Map<string, ReturnType<typeof animate>>();
 const valueMemory = new Map<string, number>();
 
 let lastRouteContext = '';
@@ -158,8 +159,8 @@ function syncSlidingPills() {
     if (aRect.width === 0 || aRect.height === 0) continue;
 
     const next = {
-      x: aRect.left - cRect.left + container.scrollLeft,
-      y: aRect.top - cRect.top + container.scrollTop,
+      x: aRect.left - cRect.left - container.clientLeft + container.scrollLeft,
+      y: aRect.top - cRect.top - container.clientTop + container.scrollTop,
       w: aRect.width,
       h: aRect.height,
     };
@@ -183,10 +184,16 @@ function syncSlidingPills() {
       prev &&
       (Math.abs(prev.x - next.x) > 1 || Math.abs(prev.y - next.y) > 1 || Math.abs(prev.w - next.w) > 1)
     ) {
+      const running = pillAnims.get(key);
+      if (running) {
+        try { running.cancel(); } catch {}
+        active.delete(running);
+        pillAnims.delete(key);
+      }
       const dx = prev.x - next.x;
       const dy = prev.y - next.y;
       const sx = Math.max(0.25, prev.w / Math.max(1, next.w));
-      track(
+      const ctrl = track(
         animate(
           pill,
           {
@@ -195,9 +202,14 @@ function syncSlidingPills() {
               'translate3d(0px, 0px, 0) scaleX(1)',
             ],
           },
-          { duration: 0.24, ease: PB_EASE }
-        )
+          { duration: 0.22, ease: PB_EASE }
+        ),
+        () => {
+          if (pillAnims.get(key) === ctrl) pillAnims.delete(key);
+        }
       );
+      pillAnims.set(key, ctrl);
+      ctrl.then(() => { if (pillAnims.get(key) === ctrl) pillAnims.delete(key); }).catch(() => {});
     }
 
     pillMemory.set(key, next);
@@ -316,7 +328,7 @@ function playFlip() {
             opacity: [0.4, 1],
             transform: ['translate3d(0px, 6px, 0)', 'translate3d(0px, 0px, 0)'],
           },
-          { duration: 0.2, ease: PB_EASE }
+          { duration: 0.22, ease: PB_EASE }
         )
       );
     }
@@ -457,26 +469,75 @@ function tagSpotlightTargets() {
 }
 
 /* ============================================================================
-   5. Click ripple (CSS custom props --rx / --ry, compositor-only animation)
+   5. Click ripple (clipped inside its own inset:0 overlay layer; never sets
+      overflow:hidden on the host and cleans up completely after completion)
    ============================================================================ */
 const RIPPLE_SELECTOR =
-  '.button, .pb-btn, .pb-chip, .tab, .tabs > button, .segmented > button, .pb-seg > button, .theme-toggle, .motion-toggle, .assistant-trigger, .search-trigger, .nfl-row-action, #navigation > a, .m-tabbar > a';
+  '.button, .pb-btn, .pb-chip, .tab, .tabs > button, .segmented > button, .pb-seg > button, .assistant-trigger, .assistant-caret, .search-trigger, .op-avatar, .league-dropdown > summary, .nfl-row-action, #navigation > a, .taskbar-menu > summary, .m-tabbar > a';
+
+const rippleCounts = new WeakMap<HTMLElement, number>();
+const rippleAddedPos = new WeakSet<HTMLElement>();
+const activeRippleCleanups = new Set<() => void>();
+
+function clearAllRipples() {
+  for (const fn of [...activeRippleCleanups]) {
+    try { fn(); } catch {}
+  }
+  activeRippleCleanups.clear();
+}
 
 document.addEventListener('pointerdown', (e) => {
   if (motionOff() || e.button > 0) return;
   const host = (e.target as Element | null)?.closest<HTMLElement>(RIPPLE_SELECTOR);
   if (!host || (host as HTMLButtonElement).disabled) return;
-  host.classList.add('pb-ripple-host');
+
+  if (getComputedStyle(host).position === 'static' && !host.classList.contains('pb-ripple-host')) {
+    host.classList.add('pb-ripple-host');
+    rippleAddedPos.add(host);
+  }
+
+  let layer = host.querySelector<HTMLElement>(':scope > .pb-ripple-layer');
+  if (!layer) {
+    layer = document.createElement('span');
+    layer.className = 'pb-ripple-layer';
+    layer.setAttribute('aria-hidden', 'true');
+    host.append(layer);
+  }
+
   const rect = host.getBoundingClientRect();
   const span = document.createElement('span');
   span.className = 'pb-ripple';
   span.setAttribute('aria-hidden', 'true');
   span.style.setProperty('--rx', `${(e.clientX - rect.left).toFixed(1)}px`);
   span.style.setProperty('--ry', `${(e.clientY - rect.top).toFixed(1)}px`);
-  host.append(span);
-  const cleanup = () => span.remove();
+  layer.append(span);
+  rippleCounts.set(host, (rippleCounts.get(host) || 0) + 1);
+
+  let finished = false;
+  let timer = 0;
+  const cleanup = () => {
+    if (finished) return;
+    finished = true;
+    window.clearTimeout(timer);
+    activeRippleCleanups.delete(cleanup);
+    span.remove();
+    const next = (rippleCounts.get(host) || 1) - 1;
+    if (next <= 0) {
+      rippleCounts.delete(host);
+      const curLayer = host.querySelector<HTMLElement>(':scope > .pb-ripple-layer');
+      if (curLayer && curLayer.childElementCount === 0) curLayer.remove();
+      if (rippleAddedPos.has(host)) {
+        host.classList.remove('pb-ripple-host');
+        rippleAddedPos.delete(host);
+      }
+    } else {
+      rippleCounts.set(host, next);
+    }
+  };
+  activeRippleCleanups.add(cleanup);
   span.addEventListener('animationend', cleanup, { once: true });
-  setTimeout(cleanup, 520);
+  span.addEventListener('animationcancel', cleanup, { once: true });
+  timer = window.setTimeout(cleanup, 520);
 });
 
 /* ============================================================================
@@ -768,7 +829,7 @@ function revealOverlays() {
             opacity: [0, 1],
             transform: ['translate(-50%, -48%) scale(0.975)', 'translate(-50%, -50%) scale(1)'],
           },
-          { duration: 0.2, ease: PB_EASE }
+          { duration: 0.22, ease: PB_EASE }
         )
       );
     } else if (node.classList.contains('compare-bar')) {
@@ -776,7 +837,7 @@ function revealOverlays() {
         animate(
           node,
           { opacity: [0, 1], transform: ['translate(-50%, 10px)', 'translate(-50%, 0px)'] },
-          { duration: 0.2, ease: PB_EASE }
+          { duration: 0.22, ease: PB_EASE }
         )
       );
     } else {
@@ -886,6 +947,7 @@ document.addEventListener('click', (e) => {
 onMotionChange((off) => {
   if (off) {
     cancelAllActive();
+    clearAllRipples();
     clearHeroScroll();
     routeCleanups.forEach((fn) => fn());
     routeCleanups = [];

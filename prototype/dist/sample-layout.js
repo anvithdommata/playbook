@@ -255,11 +255,17 @@ export function matchupLayout(s,players,week,season){
 export function overviewLayout(s,players,week,season){
  const record=t=>t.played?`${t.wins}–${t.losses}${t.ties?'–'+t.ties:''}`:(t.fictional?'Fictional · Not supplied':'Not supplied');
  const table=(season.standings||[]).map((t,i)=>`<li><strong>${i+1}. ${esc(t.name)}</strong> <span>${esc(record(t))}${t.played&&Number.isFinite(t.pf)?` · ${t.pf.toFixed(1)} PF`:''}</span></li>`).join('');
+ const moves=(s.moves||[]).slice(0,4);
  const claims=s.claims?.length||0,messages=s.messages?.length||0;
- const activity=[claims?`<li><a href="#transactions">${claims} pending sample claim${claims===1?'':'s'}</a></li>`:'',messages?`<li><a href="#leagues">${messages} message${messages===1?'':'s'} in the league notebook</a></li>`:'',s.picks?.length?`<li><a href="#draft">Practice draft: ${s.picks.length} pick${s.picks.length===1?'':'s'} made</a></li>`:''].join('');
+ const activity=[
+  ...moves.map(m=>`<li><a href="#transactions">${esc(m)}</a></li>`),
+  claims?`<li><a href="#transactions">${claims} pending sample claim${claims===1?'':'s'}</a></li>`:'',
+  messages?`<li><a href="#leagues">${messages} message${messages===1?'':'s'} in the league notebook</a></li>`:'',
+  s.picks?.length?`<li><a href="#draft">Practice draft: ${s.picks.length} pick${s.picks.length===1?'':'s'} made</a></li>`:''
+ ].filter(Boolean).join('');
  const weekLabel=season?.weekNotStated?'Week not stated':`Week ${week}`;
  const tickerItems=[
-  ...(s.moves||[]).slice(0,4).map(m=>`<strong>Move</strong> ${esc(m)}`),
+  ...moves.map(m=>`<strong>Move</strong> ${esc(m)}`),
   ...(claims?[`<strong>Claims</strong> ${claims} pending sample claim${claims===1?'':'s'}`]:[]),
   ...(messages?[`<strong>Notebook</strong> ${messages} league message${messages===1?'':'s'}`]:[]),
   ...(s.picks?.length?[`<strong>Draft</strong> ${s.picks.length} practice pick${s.picks.length===1?'':'s'}`]:[]),
@@ -269,7 +275,7 @@ export function overviewLayout(s,players,week,season){
  const tickerGroup=tickerItems.map(it=>`<span class="pb-marquee-item">${it}</span>`).join('');
  const marquee=tickerItems.length?`<div class="pb-marquee-host" aria-label="League activity ticker"><div class="pb-marquee-track" style="--pb-marquee-dur:${Math.max(24,tickerItems.length*6)}s"><div class="pb-marquee-group">${tickerGroup}</div><div class="pb-marquee-group" aria-hidden="true">${tickerGroup}</div></div></div>`:'';
  const tableMeta=season?.weekNotStated?`${(season.teams||[]).length} teams (11 fictional) · Week not stated`:'Completed weeks only';
- return `${teamStatCards(season,week)}${scoreboardHeader(s,season)}${marquee}${game(season)}${weekStrip(s,players,week,season)}${lineupCheck(s,players,week,season)}<div class="overview-grid"><section class="pb-panel"><div class="nfl-section-title"><h3>League table</h3><span>${esc(tableMeta)}</span></div><ol class="overview-standings">${table||'<li>No standings yet.</li>'}</ol></section><section class="pb-panel"><div class="nfl-section-title"><h3>Recent activity</h3><span>This browser only</span></div>${activity?`<ul class="overview-activity">${activity}</ul>`:'<p class="source-note pb-empty">No claims, messages or practice picks yet.</p>'}</section></div><nav class="nfl-shortcuts" aria-label="Next steps"><a href="#team">Set lineup</a><a href="#players">Find players</a><a href="#standings">League table</a><a href="#matchup">Full matchup →</a></nav>${source(season)}`;
+ return `${teamStatCards(season,week)}${scoreboardHeader(s,season)}${marquee}${game(season)}${weekStrip(s,players,week,season)}${lineupCheck(s,players,week,season)}<div class="overview-grid"><section class="pb-panel"><div class="nfl-section-title"><h3>League table</h3><span>${esc(tableMeta)}</span></div><ol class="overview-standings">${table||'<li>No standings yet.</li>'}</ol></section><section class="pb-panel"><div class="nfl-section-title"><h3>Recent activity</h3><span>This browser only</span></div>${activity?`<ul class="overview-activity">${activity}</ul>`:'<p class="source-note pb-empty">No moves, claims, messages or practice picks yet.</p>'}</section></div><nav class="nfl-shortcuts" aria-label="Next steps"><a href="#team">Set lineup</a><a href="#players">Find players</a><a href="#standings">League table</a><a href="#matchup">Full matchup →</a></nav>${source(season)}`;
 }
 
 // "This week" strip: 01 lineup check, 02 injury designations, 03 week/kickoff, 04 starters scored.

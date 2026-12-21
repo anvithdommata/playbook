@@ -61,24 +61,59 @@ export function createLeagueWorkspace(
       fail(400, 'Choose unique supported players');
     return value;
   };
+  function parseRecord(json) {
+    try {
+      const value = JSON.parse(json);
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    } catch {
+      return {};
+    }
+  }
+  const validOwner = (value) =>
+    typeof value === 'string' && value.trim() && value !== 'league-worker' ? value : null;
   function getWorkspace({ league, user, format, limits, url, send }) {
     const week = weekNumber(url.searchParams.get('week') || 1);
+    let draftPicks;
+    function legacyPickOwner(player) {
+      if (!player) return null;
+      if (!draftPicks) {
+        const draft = parseRecord(one('SELECT state FROM drafts WHERE league=?', league)?.state);
+        draftPicks = Array.isArray(draft.picks) ? draft.picks : [];
+      }
+      const picks = draftPicks.filter(
+        (p) => p?.player === player && validOwner(p.owner) && p.automatic !== false,
+      );
+      const automatic = picks.filter((p) => p.automatic === true);
+      const matches = automatic.length ? automatic : picks;
+      return matches.length === 1 ? matches[0].owner : null;
+    }
     const movements = all(
       `SELECT a.id,a.actor,a.action,a.detail,a.created,
      t.sender,t.recipient,t.give_players,t.take_players
     FROM audit a LEFT JOIN trades t ON a.action='trade.accept'
-     AND t.league=a.league AND t.id=json_extract(a.detail,'$.id')
+     AND t.league=a.league AND t.id=CASE WHEN json_valid(a.detail) THEN json_extract(a.detail,'$.id') END
     WHERE a.league=? AND a.action IN ('roster.drop','roster.correction','trade.accept','draft.pick')
     ORDER BY a.id DESC LIMIT 200`,
       league,
     ).map((row) => {
+      const detail = parseRecord(row.detail);
+      const owner = validOwner(detail.owner);
+      const player = typeof detail.player === 'string' && detail.player ? detail.player : null;
       const movement = {
         id: 'audit-' + row.id,
         type: row.action,
         owner: row.actor,
-        player: JSON.parse(row.detail).player || null,
+        player,
         created: row.created,
       };
+      if (row.action === 'draft.pick') {
+        const worker = row.actor === 'league-worker';
+        movement.automatic = Boolean(detail.automatic || worker);
+        movement.owner = owner || (worker ? legacyPickOwner(player) : row.actor);
+        if (!movement.owner) movement.ownerLabel = 'Automatic pick';
+      } else if (row.action === 'roster.correction') {
+        movement.owner = owner || row.actor;
+      }
       if (row.sender)
         Object.assign(movement, {
           sender: row.sender,
@@ -158,7 +193,7 @@ export function createLeagueWorkspace(
         status: tradeStatus(t),
       })),
       activity: all(
-        "SELECT action,created,json_extract(detail,'$.reason') AS reason FROM audit WHERE league=? ORDER BY id DESC LIMIT 30",
+        "SELECT action,created,CASE WHEN json_valid(detail) THEN json_extract(detail,'$.reason') END AS reason FROM audit WHERE league=? ORDER BY id DESC LIMIT 30",
         league,
       ),
     });

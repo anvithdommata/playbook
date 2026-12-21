@@ -10,7 +10,7 @@ try{for(const width of [1440,768,390]){
  const colors=await page.locator('.nfl-duel').first().locator('.nfl-duel-slot').evaluateAll(es=>es.slice(0,4).map(e=>getComputedStyle(e).color));
  assert.notEqual(colors[0],colors[1]);assert.notEqual(colors[1],colors[3]);
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
- await page.locator('[data-theme-toggle]').click();assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+ await page.locator('button.op-avatar').click();await page.locator('.op-menu [data-theme-toggle]').click();assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
  assert(await summary.evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=12));
  await page.evaluate(()=>location.hash='team');await page.locator('.nfl-lineup-form').waitFor();
  assert(await page.locator('[name=slot0]').evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=11));

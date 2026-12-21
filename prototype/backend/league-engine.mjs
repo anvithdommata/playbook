@@ -203,7 +203,12 @@ export function createLeagueEngine(db, h) {
     d.deadline = done ? null : Date.now() + d.clock * 1000;
     saveDraft(id, d);
     notify([owner], id, 'draft.pick', { player, automatic });
-    audit(automatic ? 'league-worker' : owner, 'draft.pick', { league: id, player });
+    audit(automatic ? 'league-worker' : owner, 'draft.pick', {
+      league: id,
+      player,
+      owner,
+      ...(automatic ? { automatic: true } : {}),
+    });
   }
   const retryAfter = new Map();
   function tick() {
