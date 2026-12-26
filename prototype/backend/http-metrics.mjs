@@ -13,9 +13,14 @@ export function monitorConnections(db, redis) {
   async function sample() {
     const pool = db.poolStats?.();
     if (pool) {
+      if (!pool.waiting && pool.active < pool.max) void db.probe();
       for (const state of ['active', 'idle', 'waiting', 'max']) metrics.dbPool.set({ state }, pool[state]);
     }
-    const up = redis?.ok() && await redis.client.ping().catch(() => false);
+    let up = false;
+    if (redis?.ok()) {
+      up = await redis.client.ping().catch(() => false);
+      redis.report(!!up);
+    }
     metrics.redisUp.set(up ? 1 : 0);
   }
   sample();

@@ -3,6 +3,7 @@ x-image: &image
   image: playbook:infra
   build: .
   init: true
+  logging: &logging {driver: json-file, options: {max-size: 10m, max-file: '3'}}
   cpus: 1
   mem_limit: 512m
   stop_grace_period: 30s
@@ -94,6 +95,7 @@ services:
     environment: {<<: *env, ROLE: worker}
   proxy:
     image: nginx:stable-alpine
+    logging: *logging
     ports: ["127.0.0.1:4180:8080"]
     volumes:
       - ./infra/nginx.conf:/etc/nginx/nginx.conf:ro

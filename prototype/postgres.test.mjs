@@ -91,7 +91,7 @@ try{
 
  // The connection cap holds under a burst, and requests wait their turn instead of failing.
  let peak=0,watching=true;
- const watch=(async()=>{while(watching)peak=Math.max(peak,(await admin.one('SELECT count(*) n FROM pg_stat_activity WHERE datname=?',name)).n);})();
+ const watch=(async()=>{while(watching)peak=Math.max(peak,(await admin.one('SELECT count(*) n FROM pg_stat_activity WHERE datname=? AND backend_type=?',name,'client backend')).n);})();
  const burst=await statuses(Array.from({length:200},(_,i)=>call(i%2,'/leagues',undefined,teams[i%12])));
  watching=false;await watch;
  assert.ok(burst.every(s=>s===200),'burst: '+[...new Set(burst)]);

@@ -72,6 +72,7 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
       - run: npm run check:pg-backup
+      - run: npm run check:logs
       - run: npm run check:ui
 
 

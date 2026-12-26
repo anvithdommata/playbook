@@ -75,7 +75,7 @@ async function scenario(fault, db, database, redis) {
       });
       workers.push(child);
       let ready = false;
-      child.stdout.on('data', data => { if (String(data).includes('Local:')) ready = true; });
+      child.stdout.on('data', data => { if (String(data).includes('server.started')) ready = true; });
       await until(() => ready);
     }
     await sleep(1100);

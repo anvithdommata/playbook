@@ -1,3 +1,4 @@
+import { requestId, summarize } from './log.mjs';
 import { specialScore, leagueFormat, formatFromConfig, leagueLimits } from './league-format.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -124,9 +125,10 @@ export function createLeagueEngine(db, h) {
   const saveDraft = async (id, d, picked = false) => {
     d.revision++;
     await run(
-      'INSERT INTO drafts VALUES(?,?) ON CONFLICT(league) DO UPDATE SET state=excluded.state',
-      id,
-      JSON.stringify(d),
+      `INSERT INTO drafts(league,state,request_id) VALUES(?,?,?)
+       ON CONFLICT(league) DO UPDATE SET state=excluded.state,
+       request_id=CASE WHEN drafts.due_at IS DISTINCT FROM excluded.due_at THEN excluded.request_id ELSE drafts.request_id END`,
+      id, JSON.stringify(d), requestId(),
     );
     if (h.publishDraft) db.afterCommit(() => h.publishDraft(id, d, picked));
   };
@@ -302,8 +304,8 @@ export function createLeagueEngine(db, h) {
   }
   const retryAfter = new Map();
   async function findDue(now = Date.now()) {
-    return all(`SELECT 'autopick' AS kind, league, due_at AS deadline FROM drafts WHERE due_at<=?
-      UNION ALL SELECT 'waiver', league, deadline FROM waiver_runs WHERE deadline<=?`, now, now);
+    return all(`SELECT 'autopick' AS kind, league, due_at AS deadline, request_id AS "requestId" FROM drafts WHERE due_at<=?
+      UNION ALL SELECT 'waiver', league, deadline, request_id FROM waiver_runs WHERE deadline<=?`, now, now);
   }
   async function runLeague({ kind, league, deadline }) {
     const result = await transaction(async () => {
@@ -349,7 +351,7 @@ export function createLeagueEngine(db, h) {
     try {
       await audit('league-worker', 'worker.failure', { league, kind, code: error.code || 'INTERNAL' });
     } catch {
-      console.error('Worker audit unavailable', kind, league);
+      summarize('job.audit_failed', { kind });
     }
   }
   async function tick(rows, concurrency = 4, execute = runLeague, stopping = () => false) {
@@ -959,7 +961,7 @@ export function createLeagueEngine(db, h) {
       fail(400, 'Choose a future deadline');
     if (await one('SELECT 1 FROM waiver_runs WHERE league=?', id))
       fail(409, 'Existing deadlines are immutable');
-    await run('INSERT INTO waiver_runs VALUES(?,?)', id, deadline);
+    await run('INSERT INTO waiver_runs(league,deadline,request_id) VALUES(?,?,?)', id, deadline, requestId());
     await audit(user.id, 'waiver.deadline', { league: id, deadline });
   }
 

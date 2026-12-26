@@ -1,3 +1,4 @@
+import { availability, summarize } from './log.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dataPath } from './data-path.mjs';
@@ -46,7 +47,8 @@ async function connectServer(connectionString, max) {
     idle_in_transaction_session_timeout: 15000,
     types: { getTypeParser: (oid, format) => parsers[oid] || pg.types.getTypeParser(oid, format) },
   });
-  pool.on('error', (error) => console.error('Idle database connection failed:', error.code));
+  const report = availability('database');
+  pool.on('error', (error) => report(false, error));
   const wrap = (client) => ({
     query: (stmt, args) =>
       client.query(stmt.name ? { name: stmt.name, text: stmt.text, values: args } : { text: stmt.text, values: args }),
@@ -54,6 +56,10 @@ async function connectServer(connectionString, max) {
   });
   return {
     ...wrap(pool),
+    async probe() {
+      try { await pool.query('SELECT 1'); report(true); }
+      catch (error) { report(false, error); }
+    },
     poolStats: () => ({ max: pool.options.max, active: pool.totalCount - pool.idleCount, idle: pool.idleCount, waiting: pool.waitingCount }),
     async begin(work) {
       const client = await pool.connect();
@@ -155,6 +161,7 @@ export async function openDatabase(
   const db = {
     embedded: !server,
     poolStats: driver.poolStats,
+    probe: driver.probe,
     isOpen: true,
     one: async (sql, ...args) => (await query(sql, args)).rows[0],
     all: async (sql, ...args) => (await query(sql, args)).rows,
@@ -184,7 +191,7 @@ export async function openDatabase(
           );
           // A failed notification must never retry a committed transaction.
           for (const callback of callbacks) await Promise.resolve().then(callback).catch(error =>
-            console.error('After commit:', error.name));
+            summarize('database.after_commit_failed', { error }));
           return result;
         } catch (error) {
           if (error.code !== '40P01' || attempt === 3) throw translate(error);
