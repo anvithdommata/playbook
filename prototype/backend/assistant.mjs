@@ -1,12 +1,11 @@
 import { dataPath } from './data-path.mjs';
 import { startAssistantTrace } from './assistant-tracing.mjs';
 import { assistantTools, comparisonCard } from './assistant-tools.mjs';
-import { SYSTEM, PROMPT_VERSION, CLASSIFY_NOTE } from './assistant-system.mjs';
+import { SYSTEM, SYSTEM_OWN, PROMPT_VERSION, CLASSIFY_NOTE } from './assistant-system.mjs';
 import { CAPABILITIES, calculateTrade } from './assistant-policy.mjs';
 import { readQuestion } from './assistant-language.mjs';
 import { planActions } from './assistant-actions.mjs';
 import { createTokenBudget, estimateTokens } from './assistant-budget.mjs';
-import { callProvider, PROVIDERS } from './assistant-providers.mjs';
 import { CLI_PROVIDERS, validateCli } from './assistant-cli-providers.mjs';
 import { getTrending } from './trending.mjs';
 import { readFile } from 'node:fs/promises';
@@ -26,14 +25,16 @@ export async function readLocalEnv() {
     return {};
   }
 }
+const isProduction = () => process.env.NODE_ENV === 'production';
 export async function assistantConfig() {
   const local = await readLocalEnv();
-  const key =
-    process.env.GOOGLE_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    local.GOOGLE_API_KEY ||
-    local.GEMINI_API_KEY ||
-    '';
+  const key = isProduction()
+    ? ''
+    : process.env.GOOGLE_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      local.GOOGLE_API_KEY ||
+      local.GEMINI_API_KEY ||
+      '';
   const model =
     process.env.PLAYBOOK_GEMINI_MODEL || local.PLAYBOOK_GEMINI_MODEL || 'gemini-3.1-flash-lite';
   // The browser never chooses an expensive model or elevates reasoning effort.
@@ -61,6 +62,7 @@ export async function assistantConfig() {
     minuteRequestLimit: integer('PLAYBOOK_ASSISTANT_MINUTE_LIMIT', 5, 100),
     globalDailyRequestLimit: integer('PLAYBOOK_ASSISTANT_GLOBAL_DAILY_LIMIT', 100, 10000),
     maxConcurrent: integer('PLAYBOOK_ASSISTANT_CONCURRENT_LIMIT', 2, 8),
+    cliMaxConcurrent: integer('PLAYBOOK_ASSISTANT_CLI_CONCURRENT_LIMIT', 8, 32),
     ownerTokens5h: integer('PLAYBOOK_ASSISTANT_OWNER_TOKENS_5H', 1000000, 1000000000, 1000),
     ownerTokensWeek: integer('PLAYBOOK_ASSISTANT_OWNER_TOKENS_WEEK', 10000000, 10000000000, 1000),
     userShare: integer('PLAYBOOK_ASSISTANT_USER_SHARE', 20, 1000, 1),
@@ -348,9 +350,7 @@ export function createAssistant(
     getConfig = assistantConfig,
     readTrending = getTrending,
     startTrace = startAssistantTrace,
-    credentials = null,
     cliProviders = null,
-    callUserModel = callProvider,
     readResearch = null,
     now = () => Date.now(),
   } = {},
@@ -361,6 +361,7 @@ export function createAssistant(
     minuteRequestLimit: 5,
     globalDailyRequestLimit: 100,
     maxConcurrent: 2,
+    cliMaxConcurrent: 8,
     maxOutputTokens: 700,
     ownerTokens5h: 1000000,
     ownerTokensWeek: 10000000,
@@ -368,10 +369,12 @@ export function createAssistant(
     ...c,
   });
   const busy = new Set();
-  let concurrent = 0;
+  let concurrent = 0,
+    cliConcurrent = 0;
   const fail = (status, message, code) => {
     throw Object.assign(new Error(message), { status, safe: true, ...(code ? { code } : {}) });
   };
+  const NONE = { mode: 'none', provider: null, model: null, effort: null };
   const isCliEnabled = () => !!cliProviders?.enabled;
   function preference(user) {
     const saved = user && db.prepare(
@@ -379,35 +382,47 @@ export function createAssistant(
     ).get(user.id);
     return saved?.mode === 'cli' && !isCliEnabled() ? null : saved;
   }
+  function hasStoredCredential(user) {
+    return Boolean(
+      user && db.prepare('SELECT 1 FROM assistant_credentials WHERE user_id=?').get(user.id),
+    );
+  }
+  function firstCli(health) {
+    const first = CLI_PROVIDERS.find(p => health.some(h => h.id === p.id && h.usable));
+    return first ? { mode: 'cli', provider: first.id, model: first.models[0].id, effort: 'low' } : null;
+  }
 
-  function choose(saved, c, connected, health) {
+  function choose(saved, c, health, usedByom, production) {
     const mode = saved?.mode;
     if (mode === 'cli') return { ...saved };
-    if (mode === 'byom' || (!mode && connected))
-      return { mode: 'byom', provider: connected?.provider ?? null, model: connected?.model ?? null,
-        effort: saved?.effort ?? c.thinking };
-    if (!mode && !c.key) {
-      const first = CLI_PROVIDERS.find(p => health.some(h => h.id === p.id && h.usable));
-      if (first) return { mode: 'cli', provider: first.id, model: first.models[0].id, effort: 'low' };
-    }
-    return { mode: 'langchain', provider: 'gemini', model: c.model, effort: c.thinking };
+    if (production) return firstCli(health) || { ...NONE };
+    if (mode === 'byom' || (!mode && usedByom)) return firstCli(health) || { ...NONE };
+    if (c.key) return { mode: 'langchain', provider: 'gemini', model: c.model, effort: c.thinking };
+    return firstCli(health) || { ...NONE };
   }
 
   async function providers(user, c) {
+    const production = isProduction();
     const saved = preference(user);
     c ??= await getConfig();
-    const byom = user && credentials ? await credentials.status(user) : null;
     const localCliEnabled = isCliEnabled();
     const health = localCliEnabled ? await cliProviders.checkAll() : [];
+    const usedByom = saved?.mode === 'byom' || (!saved && hasStoredCredential(user));
     return {
-      localCliEnabled, active: choose(saved, c, byom?.connected, health),
-      cliProviders: health, byom,
-      langchain: { configured: !!c.key, model: c.model, thinking: c.thinking },
+      localCliEnabled,
+      active: choose(saved, c, health, usedByom, production),
+      cliProviders: health,
+      langchain: {
+        available: !production,
+        configured: !production && Boolean(c.key),
+        model: c.model,
+        thinking: c.thinking,
+      },
     };
   }
 
   async function selectProvider(user, { mode, provider, model, effort }) {
-    if (!['cli', 'byom', 'langchain'].includes(mode)) fail(400, 'Invalid assistant mode.');
+    if (!['cli', 'langchain'].includes(mode)) fail(400, 'Invalid assistant mode.');
     let c;
     if (mode === 'cli') {
       if (!isCliEnabled()) fail(403, 'Local CLI providers are disabled.');
@@ -419,19 +434,14 @@ export function createAssistant(
       if (!found?.usable)
         fail(409, found?.hint || `${entry.label} is not available.`, 'PROVIDER_UNAVAILABLE');
     } else {
+      if (isProduction()) fail(403, 'Shared Gemini is disabled in production.');
       if (effort !== undefined && !['low', 'medium', 'high'].includes(effort))
         fail(400, 'Invalid reasoning effort.');
       provider = model = null;
-      if (mode === 'langchain') {
-        effort = null;
-        c = await getConfig();
-        if (!c.key)
-          fail(409, 'LangChain backup is not configured. Add GOOGLE_API_KEY in .env.local or choose another provider.', 'PROVIDER_UNAVAILABLE');
-      } else {
-        const byom = user && credentials ? await credentials.status(user) : null;
-        if (!byom?.connected || byom.available === false)
-          fail(409, 'No personal model connected. Connect an API key or OpenRouter in Account first.', 'PROVIDER_UNAVAILABLE');
-      }
+      effort = null;
+      c = await getConfig();
+      if (!c.key)
+        fail(409, 'LangChain backup is not configured. Add GOOGLE_API_KEY in .env.local or choose another provider.', 'PROVIDER_UNAVAILABLE');
     }
     db.prepare(`INSERT INTO assistant_preferences(user_id,mode,provider,model,effort,updated)
       VALUES(?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode,
@@ -447,35 +457,42 @@ export function createAssistant(
 
   async function status(user) {
     const c = limits(await getConfig());
-    const { active, cliProviders: health, byom, localCliEnabled } = await providers(user, c);
+    const { active, cliProviders: health, localCliEnabled, langchain } = await providers(user, c);
     const cli = health.find(p => p.id === active.provider);
     const { mode, model, provider, effort } = active;
+    const own = mode === 'cli';
+    const none = mode === 'none';
     return {
       promptVersion: PROMPT_VERSION,
-      minuteRequestLimit: c.minuteRequestLimit,
-      globalDailyRequestLimit: c.globalDailyRequestLimit,
-      maxConcurrent: c.maxConcurrent,
-      configured: mode === 'cli' ? !!cli?.usable : mode === 'byom' ? !!byom?.connected : !!c.key,
-      model,
-      provider: mode === 'cli' ? cli?.label || CLI_PROVIDERS.find(p => p.id === provider)?.label || provider
-        : mode === 'byom' ? byom?.connected?.label || 'BYOM' : 'Playbook (Gemini)',
-      ownModel: mode !== 'langchain',
-      thinking: effort,
+      minuteRequestLimit: own || none ? null : c.minuteRequestLimit,
+      globalDailyRequestLimit: own || none ? null : c.globalDailyRequestLimit,
+      maxConcurrent: own || none ? null : c.maxConcurrent,
+      configured: own ? !!cli?.usable : none ? false : !!langchain.configured,
+      model: none ? null : model,
+      provider: own
+        ? cli?.label || CLI_PROVIDERS.find(p => p.id === provider)?.label || provider
+        : none
+          ? null
+          : 'Playbook (Gemini)',
+      ownModel: own,
+      thinking: none ? null : effort,
       mode, activeProvider: provider, activeModel: model, activeEffort: effort, localCliEnabled,
       cliProviders: health.map(({ id, label, installed, auth, authDetail, usable, version, hint }) =>
         ({ id, label, installed, auth, authDetail, usable, version, hint })),
-      maxOutputTokens: c.maxOutputTokens,
+      maxOutputTokens: own || none ? null : c.maxOutputTokens,
       singleTurn: true,
-      dailyRequestLimit: c.dailyRequestLimit,
+      dailyRequestLimit: own || none ? null : c.dailyRequestLimit,
       tasks: CAPABILITIES,
       canPrepareChanges: true,
-      tokens: user
-        ? budget.usage(user.id, c)
-        : {
-            share: c.userShare,
-            fiveHour: { limit: Math.floor(c.ownerTokens5h / c.userShare) },
-            week: { limit: Math.floor(c.ownerTokensWeek / c.userShare) },
-          },
+      tokens: none
+        ? null
+        : user
+          ? budget.usage(user.id, c)
+          : {
+              share: c.userShare,
+              fiveHour: { limit: Math.floor(c.ownerTokens5h / c.userShare) },
+              week: { limit: Math.floor(c.ownerTokensWeek / c.userShare) },
+            },
     };
   }
   async function answer(user, payload) {
@@ -487,15 +504,15 @@ export function createAssistant(
       fail(400, 'Ask a question with 1–500 characters');
     const config = limits(await getConfig());
     if (busy.has(user.id)) fail(429, 'Your previous assistant request is still running');
-    if (concurrent >= config.maxConcurrent) fail(429, 'Assistant is busy. Try again shortly.');
     const question = payload.question.trim(),
       source = payload.source === 'sleeper' ? 'sleeper' : 'playbook';
     busy.add(user.id);
-    concurrent++;
     let trace = null,
       traceResult = { status: 'error' },
       reservation = null,
-      providerLabel = 'Gemini';
+      providerLabel = 'Gemini',
+      heldShared = false,
+      heldCli = false;
     try {
       if (
         payload.leagueId &&
@@ -589,25 +606,31 @@ export function createAssistant(
           { mode: 'needs_data' },
         );
 
+      const production = isProduction();
       const saved = preference(user);
-      const needKey = !saved || saved.mode === 'byom';
-      const connected = needKey && credentials ? await credentials.resolve(user) : null;
-      const needCli = saved?.mode === 'cli' || (!saved && !connected && !config.key);
+      const usedByom = saved?.mode === 'byom' || (!saved && hasStoredCredential(user));
+      const lcOk = !production && Boolean(config.key);
+      const needCli = saved?.mode === 'cli' || production || usedByom || !lcOk;
       const health = isCliEnabled() && needCli ? await cliProviders.checkAll() : [];
-      const active = choose(saved, config, connected, health);
-      const own = active.mode !== 'langchain';
+      const active = choose(saved, config, health, usedByom, production);
+      const own = active.mode === 'cli';
       if (active.mode === 'cli') {
         const cli = health.find(p => p.id === active.provider);
         if (!cli?.usable) fail(503, cli?.hint || 'Check the selected CLI and refresh providers.');
         providerLabel = cli.label;
-      } else if (active.mode === 'byom') {
-        if (!connected) fail(503, 'Connect your own model in Account.');
-        providerLabel = PROVIDERS[connected.provider]?.label || connected.provider;
-      } else if (!config.key && !invoke)
-        fail(
-          503,
-          'Gemini is not connected. Add GOOGLE_API_KEY to the private .env.local file, or connect your own model in Account.',
-        );
+        if (cliConcurrent >= config.cliMaxConcurrent)
+          fail(429, 'Too many local CLI requests are running right now. Try again shortly.');
+        cliConcurrent++;
+        heldCli = true;
+      } else if (active.mode === 'langchain') {
+        if (production || !config.key)
+          fail(409, 'Connect your AI to use the assistant.', 'NO_AI_CONNECTED');
+        if (concurrent >= config.maxConcurrent) fail(429, 'Assistant is busy. Try again shortly.');
+        concurrent++;
+        heldShared = true;
+      } else {
+        fail(409, 'Connect your AI to use the assistant.', 'NO_AI_CONNECTED');
+      }
 
       const normalized = (s) =>
         s
@@ -818,7 +841,8 @@ export function createAssistant(
         fail(413, 'Assistant context is too large; select fewer players.');
       const day = new Date(now()).toISOString().slice(0, 10),
         minute = Math.floor(now() / 60000);
-      const estimate = estimateTokens(SYSTEM, evidence, question) + config.maxOutputTokens;
+      const system = own ? SYSTEM_OWN : SYSTEM;
+      const estimate = estimateTokens(system, evidence, question) + (own ? 0 : config.maxOutputTokens);
       db.exec('BEGIN IMMEDIATE');
       try {
         if (!own) {
@@ -833,21 +857,23 @@ export function createAssistant(
             0;
           if (total >= config.globalDailyRequestLimit)
             fail(429, 'The app-wide daily assistant limit has been reached.');
+          const recent =
+            db
+              .prepare('SELECT requests FROM assistant_rate_windows WHERE user_id=? AND minute=?')
+              .get(user.id, minute)?.requests || 0;
+          if (recent >= config.minuteRequestLimit)
+            fail(429, 'Assistant requests are too frequent. Try again next minute.');
         }
-        const recent =
-          db
-            .prepare('SELECT requests FROM assistant_rate_windows WHERE user_id=? AND minute=?')
-            .get(user.id, minute)?.requests || 0;
-        if (recent >= config.minuteRequestLimit)
-          fail(429, 'Assistant requests are too frequent. Try again next minute.');
         reservation = budget.reserve(user.id, estimate, config, { byo: own });
-        if (!own) db.prepare(
-          'INSERT INTO assistant_usage(user_id,day,requests) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET requests=requests+1',
-        ).run(user.id, day);
-        db.prepare('DELETE FROM assistant_rate_windows WHERE minute<?').run(minute - 2);
-        db.prepare(
-          'INSERT INTO assistant_rate_windows VALUES(?,?,1) ON CONFLICT(user_id,minute) DO UPDATE SET requests=requests+1',
-        ).run(user.id, minute);
+        if (!own) {
+          db.prepare(
+            'INSERT INTO assistant_usage(user_id,day,requests) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET requests=requests+1',
+          ).run(user.id, day);
+          db.prepare('DELETE FROM assistant_rate_windows WHERE minute<?').run(minute - 2);
+          db.prepare(
+            'INSERT INTO assistant_rate_windows VALUES(?,?,1) ON CONFLICT(user_id,minute) DO UPDATE SET requests=requests+1',
+          ).run(user.id, minute);
+        }
         db.exec('COMMIT');
       } catch (error) {
         db.exec('ROLLBACK');
@@ -871,16 +897,9 @@ export function createAssistant(
       const human = `Evidence JSON:\n${evidence}\n\nQuestion:\n${question}`;
       let response;
       if (active.mode === 'cli')
-        response = await cliProviders.call(active, { system: SYSTEM, user: human });
-      else if (active.mode === 'byom')
-        response = await callUserModel(connected, {
-          system: SYSTEM,
-          user: human,
-          maxOutputTokens: config.maxOutputTokens,
-          thinking: active.effort,
-        });
+        response = await cliProviders.call(active, { system, user: human });
       else if (invoke) {
-        response = await invoke({ question, evidence, config, system: SYSTEM });
+        response = await invoke({ question, evidence, config, system });
       } else {
         const llm = new ChatGoogle({
           model: config.model,
@@ -1007,8 +1026,9 @@ export function createAssistant(
       try {
         await trace?.finish(traceResult);
       } catch {}
+      if (heldShared) concurrent--;
+      if (heldCli) cliConcurrent--;
       busy.delete(user.id);
-      concurrent--;
     }
   }
   return { status, providers, selectProvider, refreshProviders, answer, budget };

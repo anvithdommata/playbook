@@ -63,8 +63,7 @@ try {
           hint: null,
         },
       ],
-      byom: { connected: null, available: false, providers: {} },
-      langchain: { configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
+      langchain: { available: true, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
     };
     let rejectCodexWith409 = false;
     let providersGetCount = 0;

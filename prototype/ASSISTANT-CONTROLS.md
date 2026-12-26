@@ -16,11 +16,11 @@ Configure the following in ignored `.env.local` (environment values take priorit
 | PLAYBOOK_ASSISTANT_DAILY_LIMIT | 25 | 1–1000 per user |
 | PLAYBOOK_ASSISTANT_MINUTE_LIMIT | 5 | 1–100 per user |
 | PLAYBOOK_ASSISTANT_GLOBAL_DAILY_LIMIT | 100 | 1–10000 across users |
-| PLAYBOOK_ASSISTANT_CONCURRENT_LIMIT | 2 | 1–8 across users |
-| PLAYBOOK_ASSISTANT_OWNER_TOKENS_5H | 1,000,000 | owner budget per rolling 5 hours |
-| PLAYBOOK_ASSISTANT_OWNER_TOKENS_WEEK | 10,000,000 | owner budget per rolling 7 days |
+| PLAYBOOK_ASSISTANT_CONCURRENT_LIMIT | 2 | 1–8 across users (local shared Gemini only) |
+| PLAYBOOK_ASSISTANT_CLI_CONCURRENT_LIMIT | 8 | 1–32 across users (local CLI processes) |
+| PLAYBOOK_ASSISTANT_OWNER_TOKENS_5H | 1,000,000 | owner budget per rolling 5 hours (local shared Gemini only) |
+| PLAYBOOK_ASSISTANT_OWNER_TOKENS_WEEK | 10,000,000 | owner budget per rolling 7 days (local shared Gemini only) |
 | PLAYBOOK_ASSISTANT_USER_SHARE | 20 | each user may use 1/share of each window |
-| PLAYBOOK_CREDENTIAL_KEY | none | 64 hex chars; encrypts user-connected model keys |
 
 One in-flight request per user remains mandatory. Daily windows use UTC; minute
 windows use fixed clock minutes. SQLite reserves all request quotas in one
@@ -51,11 +51,12 @@ sent to the model with a tiny context and refused there when they are not fantas
 ## Token budget per user
 
 Each user may spend 1/PLAYBOOK_ASSISTANT_USER_SHARE (default 1/20) of the owner's budget in any
-rolling 5-hour window and any rolling 7-day window (`backend/assistant-budget.mjs`). A call
-reserves an estimate inside the same SQLite transaction as the request limits, then the
-reservation is replaced by the provider's reported usage. The drawer and Account page show what
-is left. Calls made with a user's own model are recorded but never count against the owner budget,
-and skip the daily request limits; the per-minute limit still applies.
+rolling 5-hour window and any rolling 7-day window (`backend/assistant-budget.mjs`) when using the
+local-only shared Gemini backup. Shared Gemini is disabled in production (`NODE_ENV=production`).
+Calls made through a local CLI plan (`claude`, `codex`, `agy`) skip the owner token budget, daily
+and per-minute assistant request limits, the 700-token output cap, and the 150-word prompt cap;
+they keep one in-flight request per user, the separate `PLAYBOOK_ASSISTANT_CLI_CONCURRENT_LIMIT`
+process cap, and every safety/sandbox/privacy/confirmation guardrail.
 
 ## Secretary actions
 
@@ -67,16 +68,13 @@ change?" card; only a tap sends it, from the user's own session, with the normal
 proposals carry the current lineup as `expected`, so a stale proposal is refused. Proposals expire
 after 10 minutes. The assistant cannot accept or reject trades, change settings or act for others.
 
-## User-connected models
+## Local CLI plans
 
-Account → Your AI model. Users can save an API key for Gemini, OpenAI, Anthropic or OpenRouter, or
-sign in with OpenRouter (OAuth PKCE; `dist/openrouter-callback.html` finishes the exchange with a
-same-origin POST because the session cookie is SameSite=Strict). Keys are encrypted with
-AES-256-GCM using PLAYBOOK_CREDENTIAL_KEY, shown only as the last four characters, and used only
-for server-side calls to the fixed provider endpoints in `backend/assistant-providers.mjs`. The
-shared system prompt, output cap and timeout always apply. Consumer chat subscriptions (ChatGPT
-Plus, Claude Pro, the Gemini app) are not offered: those providers have no supported sign-in for
-third-party apps. Changing PLAYBOOK_CREDENTIAL_KEY makes saved keys unreadable; users must reconnect.
+Users run the Claude Code, Codex CLI, or Antigravity plan they already have on their own computer
+via `backend/assistant-cli-providers.mjs` (sandboxed, read-only, no external tools or MCP servers,
+45-second timeout, bounded stdout/stderr). OpenRouter and personal API key storage are not offered.
+In production (`NODE_ENV=production`), shared Gemini is always unavailable (`available: false`,
+`configured: false`) and local CLI providers stay off unless `PLAYBOOK_LOCAL_CLI_PROVIDERS=true`.
 
 ## Charts
 

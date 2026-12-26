@@ -30,8 +30,7 @@ try {
  const user={id:'private user'};
  await assistant.selectProvider(user,{mode:'cli',provider:'codex',model:'gpt-6.3-astra',effort:'medium'});
  assert.equal((await assistant.answer(user,{question:'Explain Playbook projections, private question'})).answer,'private answer');
- for (const [mode,provider,status] of [['byom','openrouter',429],['langchain','gemini',429],['cli','codex',504]]) {
-  const connected={provider,model:'test',key:'private credential'};
+ for (const [mode,provider,status] of [['langchain','gemini',429],['cli','codex',504]]) {
   let system;
   const fail=async request=>{
    assert.match(request.user ?? request.question,/private question/);
@@ -44,8 +43,7 @@ try {
    getConfig:async()=>({tracingEnabled:true,model:'gemini',thinking:'low',key:'private key'}),
    readSnapshot:async()=>({season:2026,week:2,players:[],note:'private evidence'}),
    startTrace:(config,details)=>startAssistantTrace(config,details,{client}),
-   credentials:{status:async()=>({connected}),resolve:async()=>connected},
-   invoke:fail,callUserModel:(_,request)=>fail(request),
+   invoke:fail,
    cliProviders:{enabled:true,checkAll:async()=>[{id:'codex',label:'Codex CLI',usable:true}],
     call:(_,request)=>fail(request)},
   });

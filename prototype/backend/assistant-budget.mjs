@@ -21,8 +21,8 @@ export function createTokenBudget(db,{now=()=>Date.now()}={}){
   if(!byo){
    const u=usage(user,config);
    const when=iso=>iso?new Date(iso).toLocaleString('en-US',{weekday:'short',hour:'numeric',minute:'2-digit',timeZone:'UTC'})+' UTC':'soon';
-   if(u.fiveHour.used+estimate>u.fiveHour.limit)throw Object.assign(new Error(`You've used your 5-hour assistant allowance (${u.fiveHour.limit.toLocaleString()} tokens). It frees up gradually; the oldest use expires ${when(u.fiveHour.resetsAt||new Date((oldest(user,now()-FIVE_HOURS)||now())+FIVE_HOURS).toISOString())}. You can also connect your own model in Account.`),{status:429,safe:true});
-   if(u.week.used+estimate>u.week.limit)throw Object.assign(new Error(`You've used your weekly assistant allowance (${u.week.limit.toLocaleString()} tokens). The oldest use expires ${when(u.week.resetsAt||new Date((oldest(user,now()-WEEK)||now())+WEEK).toISOString())}. You can also connect your own model in Account.`),{status:429,safe:true});
+   if(u.fiveHour.used+estimate>u.fiveHour.limit)throw Object.assign(new Error(`You've used your 5-hour assistant allowance (${u.fiveHour.limit.toLocaleString()} tokens). It frees up gradually; the oldest use expires ${when(u.fiveHour.resetsAt||new Date((oldest(user,now()-FIVE_HOURS)||now())+FIVE_HOURS).toISOString())}. You can also connect your AI in Account.`),{status:429,safe:true});
+   if(u.week.used+estimate>u.week.limit)throw Object.assign(new Error(`You've used your weekly assistant allowance (${u.week.limit.toLocaleString()} tokens). The oldest use expires ${when(u.week.resetsAt||new Date((oldest(user,now()-WEEK)||now())+WEEK).toISOString())}. You can also connect your AI in Account.`),{status:429,safe:true});
   }
   return Number(db.prepare('INSERT INTO assistant_token_events(user_id,at,tokens,byo) VALUES(?,?,?,?)').run(user,now(),Math.max(0,Math.ceil(estimate)),byo?1:0).lastInsertRowid);
  }

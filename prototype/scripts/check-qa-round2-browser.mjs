@@ -541,39 +541,36 @@ try {
     assert.ok(!/Record score:.*\?/.test(recordText), `B2-006: Literal "?" found in Record score line: ${recordText}`);
     console.log('PASS B2-006: #commish Record score uses " · " separators (zero literal "?")');
 
-    // --- B2-007: Assistant drawer includes disabled BYOM option with clear reason when disconnected ---
-    for (const [avail, expectedText] of [
-      [true, 'BYOM — Not connected (connect in Account)'],
-      [false, 'BYOM — Credential key unavailable'],
+    // --- B2-007: Assistant drawer renders Connect your AI cleanly in mode 'none' (no BYOM, Gemini hidden when unavailable) ---
+    for (const [localCliEnabled, expectedFragment] of [
+      [true, 'Sign in to Claude Code, Codex or Antigravity on this computer, then re-check.'],
+      [false, 'Using your own Claude, Codex or Antigravity plan isn’t available on the hosted site yet.'],
     ]) {
       await page.route('**/api/assistant/providers', (route) =>
         route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
-            localCliEnabled: true,
-            active: { mode: 'cli', provider: 'claude', model: 'claude-opus-5-6', effort: 'low' },
-            cliProviders: [
-              { id: 'claude', label: 'Claude Code', cli: 'claude', efforts: ['low'], models: [{ id: 'claude-opus-5-6', label: 'Opus 5.6' }], installed: true, usable: true, auth: 'authenticated' },
-            ],
-            byom: { connected: null, available: avail, providers: {} },
-            langchain: { configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
+            localCliEnabled,
+            active: { mode: 'none', provider: null, model: null, effort: null },
+            cliProviders: localCliEnabled
+              ? [{ id: 'claude', label: 'Claude Code', cli: 'claude', efforts: ['low'], models: [{ id: 'claude-opus-5-6', label: 'Opus 5.6' }], installed: true, usable: false, auth: 'unauthenticated', hint: 'Sign in: claude auth login' }]
+              : [],
+            langchain: { available: false, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
           }),
         }),
       );
       await page.locator('#assistant-trigger').click();
-      await page.locator('#asw-provider').waitFor({ timeout: 5000 });
-      const byomOpt = await page.locator('#asw-provider option[value="byom"]').evaluate((o) => ({
-        disabled: o.disabled,
-        text: o.textContent.trim(),
-      }));
-      assert.equal(byomOpt.disabled, true, `B2-007 (available=${avail}): BYOM option must be disabled`);
-      assert.equal(byomOpt.text, expectedText, `B2-007 (available=${avail}): unexpected text "${byomOpt.text}"`);
+      await page.locator('#assistant-switcher .asw-bar.is-connect').waitFor({ timeout: 5000 });
+      const swText = await page.locator('#assistant-switcher').textContent();
+      assert.ok(swText.includes(expectedFragment), `B2-007 (localCli=${localCliEnabled}): expected Connect your AI copy, got "${swText}"`);
+      assert.ok(!/BYOM|OpenRouter|LangChain|Gemini|GOOGLE_API_KEY|\.env/i.test(swText), `B2-007: removed BYOM/Gemini/key text leaked: "${swText}"`);
+      assert.equal(await page.locator('#assistant-switcher [data-asw-refresh]').count(), localCliEnabled ? 1 : 0, `B2-007: refresh button count mismatch for localCli=${localCliEnabled}`);
       await page.locator('.drawer [data-close-drawer]').click();
       await page.locator('.drawer').waitFor({ state: 'detached', timeout: 5000 });
       await page.unroute('**/api/assistant/providers');
     }
-    console.log('PASS B2-007: Assistant drawer renders disabled BYOM option with exact Account-matching reason when disconnected (available true & false)');
+    console.log('PASS B2-007: Assistant drawer renders clean Connect your AI state in mode none (local CLI & hosted; 0 BYOM, Gemini hidden when unavailable)');
 
     await ctx1.close();
     await ctx2.close();

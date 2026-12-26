@@ -1,9 +1,9 @@
-// Account → "Your AI model": local CLI providers, BYOM (OpenRouter OAuth PKCE & API keys),
-// and LangChain (Gemini API backup). API keys are sent once over same-origin API and never shown again.
+// Account → "Your AI model": local CLI providers (Claude Code, Codex CLI, Antigravity)
+// and optional dev-only LangChain Gemini backup when available on the server.
 import {machine} from './state-machine.js';
 import {afterRender,contentChanged} from './render-hooks.js';
 import {apiRequest,currentUser,errorCode} from './api-client.js';
-import {cliStatusMeta,cliHintText,effortLabel,statusFromProviders,captureFocusSelector,restoreFocusSelector,providerMutationSeq,providerAuthEpoch,noteProviderAuthChange,afterProviderQueue,enqueueProviderMutation,emitProviderChange,isProviderUnavailableError,unavailableProviderReason} from './assistant-ui.js';
+import {CONNECT_AI_LOCAL_BODY,CONNECT_AI_HOSTED_BODY,cliStatusMeta,cliHintText,effortLabel,statusFromProviders,captureFocusSelector,restoreFocusSelector,providerMutationSeq,providerAuthEpoch,noteProviderAuthChange,afterProviderQueue,enqueueProviderMutation,emitProviderChange,isProviderUnavailableError,unavailableProviderReason} from './assistant-ui.js';
 
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ID='assistant-model-panel';
@@ -44,6 +44,8 @@ function syncDrafts(data){
 
 function activeBadge(data){
  const active=data?.active||{};
+ const lc=data?.langchain||{};
+ const lcAvailable=lc.available!==false;
  if(active.mode==='cli'){
   const cli=(data.cliProviders||[]).find(p=>p.id===active.provider);
   const meta=cli?cliStatusMeta(cli):{dot:'is-mut'};
@@ -53,12 +55,10 @@ function activeBadge(data){
   const eff=active.effort?` · ${effortLabel(active.effort)} effort`:'';
   return `<span class="am-active-pill"><span class="am-dot ${meta.dot}" aria-hidden="true"></span><span>Active: ${esc(cli?.label||active.provider||'Local CLI')} · ${esc(modelName)}${esc(eff)}</span></span>`;
  }
- if(active.mode==='byom'){
-  const c=data.byom?.connected;
-  return `<span class="am-active-pill"><span class="am-dot ${c?'is-ready':'is-warn'}" aria-hidden="true"></span><span>Active: ${esc(c?.label||'BYOM')}${c?.model?` · ${esc(c.model)}`:''}</span></span>`;
+ if(active.mode==='langchain'&&lcAvailable){
+  return `<span class="am-active-pill"><span class="am-dot ${lc.configured?'is-ready':'is-mut'}" aria-hidden="true"></span><span>Active: LangChain backup${lc.model?` · ${esc(lc.model)}`:''}</span></span>`;
  }
- const lc=data?.langchain||{};
- return `<span class="am-active-pill"><span class="am-dot ${lc.configured?'is-ready':'is-mut'}" aria-hidden="true"></span><span>Active: LangChain backup${lc.model?` · ${esc(lc.model)}`:''}</span></span>`;
+ return '<span class="am-active-pill"><span class="am-dot is-mut" aria-hidden="true"></span><span>No AI connected</span></span>';
 }
 
 export function renderAccountModelPanel({phase='idle',data=null,status=null,drafts=cliDrafts,note='',noteTone='',retryReload=false}={}){
@@ -67,29 +67,49 @@ export function renderAccountModelPanel({phase='idle',data=null,status=null,draf
   return `${headBase}</div><div class="am-loading" role="status"><span class="pb-shimmer-text">Loading AI providers…</span></div>`;
  }
  if(phase==='signed-out'){
-  return `${headBase}</div><p class="source-note">Sign in to choose a local CLI provider, connect your own API model, or use Playbook’s Gemini backup.</p>`;
+  return `${headBase}</div><p class="source-note">Sign in to connect Claude Code, Codex or Antigravity and manage your assistant settings.</p>`;
  }
  if(phase==='failed'||!data){
   return `${headBase}</div><p class="${noteTone==='is-error'?'am-note is-error':'source-note'}"${noteTone==='is-error'?' role="alert"':''}>${esc(note||'Model settings are unavailable right now.')}</p><button type="button" class="button small" data-am-reload>Retry</button>`;
  }
  const busy=phase==='saving'||phase==='refreshing';
  const refreshing=phase==='refreshing';
- const active=data.active||{mode:'langchain'};
+ const active=data.active||{mode:'none'};
  const cliList=data.localCliEnabled&&Array.isArray(data.cliProviders)?data.cliProviders:[];
- const byom=data.byom||{connected:null,available:false,providers:{}};
- const lc=data.langchain||{configured:false,model:'gemini-3.1-flash-lite',thinking:'low'};
+ const lc=data.langchain||{available:false,configured:false,model:'gemini-3.1-flash-lite',thinking:'low'};
+ const lcAvailable=lc.available!==false;
+ const mode=active.mode==='cli'?'cli':(active.mode==='langchain'&&lcAvailable)?'langchain':'none';
 
  const feedback=refreshing?'<p class="am-note" role="status"><span class="pb-shimmer-text">Re-checking local CLIs…</span></p>'
   :phase==='saving'?'<p class="am-note" role="status"><span class="pb-shimmer-text">Saving model preference…</span></p>'
   :note?`<p class="am-note ${noteTone}" role="${noteTone==='is-error'?'alert':'status'}">${esc(note)}</p>${retryReload?'<div class="am-actions"><button type="button" class="button small" data-am-reload>Retry</button></div>':''}`
   :'';
 
+ let connectSection='';
+ if(mode==='none'){
+  const hasUsableCli=cliList.some(c=>c.usable);
+  if(data.localCliEnabled&&!hasUsableCli){
+   connectSection=`<section class="am-section am-connect-card" aria-label="Connect your AI" data-am-connect="local">
+    <div class="am-section-head">
+     <div><h3>Connect your AI</h3><p class="am-lede">${esc(CONNECT_AI_LOCAL_BODY)}</p></div>
+     <button type="button" class="button small" data-am-refresh ${busy?'disabled':''}>${refreshing?'Checking…':'Re-check CLIs'}</button>
+    </div>
+   </section>`;
+  }else if(!data.localCliEnabled){
+   connectSection=`<section class="am-section am-connect-card" aria-label="Connect your AI" data-am-connect="hosted">
+    <div class="am-section-head">
+     <div><h3>Connect your AI</h3><p class="am-lede">${esc(CONNECT_AI_HOSTED_BODY)}</p></div>
+    </div>
+   </section>`;
+  }
+ }
+
  let cliSection='';
  if(data.localCliEnabled){
   const cards=cliList.map(cli=>{
    const meta=cliStatusMeta(cli);
    const hint=cliHintText(cli);
-   const isAct=active.mode==='cli'&&active.provider===cli.id;
+   const isAct=mode==='cli'&&active.provider===cli.id;
    const models=Array.isArray(cli.models)?cli.models.slice():[];
    const efforts=Array.isArray(cli.efforts)&&cli.efforts.length?cli.efforts:['low','medium','high'];
    const d=drafts?.get?.(cli.id)||{model:isAct?(active.model??models[0]?.id??''):(models[0]?.id??''),effort:isAct?(active.effort||efforts[0]):efforts[0]};
@@ -119,82 +139,36 @@ export function renderAccountModelPanel({phase='idle',data=null,status=null,draf
   }).join('');
   cliSection=`<section class="am-section" aria-label="Local CLI providers">
    <div class="am-section-head">
-    <div><h3>Local CLI providers</h3><p class="am-lede">Use your locally signed-in CLI subscriptions on this host. Playbook token limits don’t apply.</p></div>
-    <button type="button" class="button small" data-am-refresh ${busy?'disabled':''}>${refreshing?'Checking…':'Re-check CLIs'}</button>
+    <div><h3>Local CLI providers</h3><p class="am-lede">Use the Claude, Codex or Antigravity plan signed in on this computer. Playbook token limits don’t apply.</p></div>
+    ${connectSection?'':`<button type="button" class="button small" data-am-refresh ${busy?'disabled':''}>${refreshing?'Checking…':'Re-check CLIs'}</button>`}
    </div>
    <div class="am-cli-list">${cards||'<p class="source-note">No local CLI providers reported by this server.</p>'}</div>
   </section>`;
  }
 
- const c=byom.connected;
- const byomUsable=Boolean(c)&&byom.available!==false;
- const byomActive=active.mode==='byom';
- let byomSection='';
- if(c){
-  byomSection=`<section class="am-section" aria-label="Bring your own model">
-   <div class="am-section-head"><div><h3>Bring your own model (API / OpenRouter)</h3></div></div>
-   <div class="am-connected-card${byomActive?' is-active':''}${!byomUsable?' is-unusable':''}">
-    <div class="am-connected-info">
-     <span class="am-dot ${byomUsable?'is-ready':'is-warn'}" aria-hidden="true"></span>
-     <div>
-      <strong>${esc(c.label)} connected</strong>
-      <p>${c.source==='oauth'?'Signed in with OpenRouter':'API key '+esc(c.hint)} · model <code>${esc(c.model)}</code> · Playbook limits don’t apply when active.</p>
-      ${byomUsable?'':'<p class="am-cli-hint" role="note"><span class="am-dot is-warn" aria-hidden="true"></span><span>Credential key unavailable</span></p>'}
+ let lcSection='';
+ if(lcAvailable){
+  const lcActive=mode==='langchain';
+  const lcUsable=Boolean(lc.configured);
+  const allowance=lcActive&&status?.tokens?`<div class="am-allowance"><p>Playbook’s shared model gives each person 1/${esc(status.tokens.share)} of the owner’s budget.</p>${meter('This 5 hours',status.tokens.fiveHour)}${meter('This week',status.tokens.week)}</div>`:'';
+  lcSection=`<section class="am-section" aria-label="LangChain Gemini API backup">
+   <div class="am-section-head"><div><h3>LangChain (Gemini API backup)</h3></div></div>
+   <div class="am-backup-row${lcActive?' is-active':''}${!lcUsable?' is-unusable':''}">
+    <div>
+     <div class="am-cli-title">
+      <strong>${esc(lc.model||'gemini-3.1-flash-lite')}</strong>
+      <span class="am-status-badge"><span class="am-dot ${lcUsable?'is-ready':'is-mut'}" aria-hidden="true"></span><span>${lcUsable?'Configured':'Not configured'}</span></span>
      </div>
+     <p class="am-cli-detail">Server-hosted Gemini API backup · thinking: ${esc(lc.thinking||'low')}</p>
+     ${lcUsable?'':'<p class="am-cli-hint" role="note"><span class="am-dot is-mut" aria-hidden="true"></span><span>Not configured on this server</span></p>'}
     </div>
-    <button type="button" class="button small${byomActive?' primary':''}" data-am-use-byom aria-pressed="${byomActive?'true':'false'}" ${busy||byomActive||!byomUsable?'disabled':''}>${byomActive?'Active':'Use connected BYOM'}</button>
+    <button type="button" class="button small${lcActive?' primary':''}" data-am-use-langchain aria-pressed="${lcActive?'true':'false'}" ${busy||lcActive||!lcUsable?'disabled':''}>${lcActive?'Active':'Use LangChain backup'}</button>
    </div>
-   <form class="am-form" data-am-model>
-    <label>Model<input name="model" value="${esc(c.model)}" maxlength="80" autocomplete="off" spellcheck="false" required></label>
-    <div class="am-actions">
-     <button class="button small" ${busy?'disabled':''}>Save model</button>
-     <button type="button" class="button small" data-am-remove ${busy?'disabled':''}>Disconnect</button>
-    </div>
-   </form>
-  </section>`;
- }else{
-  const providers=byom.providers||{};
-  const first=Object.values(providers)[0]||{};
-  const keyNote=data.localCliEnabled
-   ?'Keys are encrypted on the server and never shown again. API keys and OpenRouter are optional alternatives to the local CLI providers above.'
-   :'Keys are encrypted on the server and never shown again. Connect an API key or OpenRouter account to use your own provider quota.';
-  byomSection=`<section class="am-section" aria-label="Bring your own model">
-   <div class="am-section-head"><div><h3>Bring your own model (API / OpenRouter)</h3><p class="am-lede">Connect your own Gemini, OpenAI, Anthropic or OpenRouter API account. Same fantasy-only rules and confirm-before-change; your provider bills you directly.</p></div></div>
-   <div class="am-or">
-    <button type="button" class="button primary" data-am-openrouter ${busy||!byom.available?'disabled':''}>Sign in with OpenRouter</button>
-    <small>Opens OpenRouter to approve a key for Playbook. Works with your OpenRouter credits.</small>
-   </div>
-   <form class="am-form" data-am-key>
-    <label>Provider<select name="provider">${Object.entries(providers).map(([id,p])=>`<option value="${esc(id)}" data-model="${esc(p.defaultModel||'')}" data-hint="${esc(p.keyHint||'')}">${esc(p.label)}</option>`).join('')}</select></label>
-    <label>Model<input name="model" maxlength="80" autocomplete="off" spellcheck="false" placeholder="${esc(first.defaultModel||'model name')}"></label>
-    <label>API key<input name="apiKey" type="password" autocomplete="off" spellcheck="false" required placeholder="${esc(first.keyHint||'')}"></label>
-    <div class="am-actions"><button class="button small" ${busy||!byom.available?'disabled':''}>${phase==='saving'?'Saving…':'Save key'}</button></div>
-   </form>
-   ${byom.available?'':'<p class="am-note is-error">The server owner needs to set PLAYBOOK_CREDENTIAL_KEY before keys can be saved.</p>'}
-   <p class="source-note">${esc(keyNote)}</p>
+   ${allowance}
   </section>`;
  }
 
- const lcActive=active.mode==='langchain';
- const lcUsable=Boolean(lc.configured);
- const allowance=status?.tokens?`<div class="am-allowance"><p>Playbook’s shared model gives each person 1/${esc(status.tokens.share)} of the owner’s budget.</p>${meter('This 5 hours',status.tokens.fiveHour)}${meter('This week',status.tokens.week)}</div>`:'';
- const lcSection=`<section class="am-section" aria-label="LangChain Gemini API backup">
-  <div class="am-section-head"><div><h3>LangChain (Gemini API backup)</h3></div></div>
-  <div class="am-backup-row${lcActive?' is-active':''}${!lcUsable?' is-unusable':''}">
-   <div>
-    <div class="am-cli-title">
-     <strong>${esc(lc.model||'gemini-3.1-flash-lite')}</strong>
-     <span class="am-status-badge"><span class="am-dot ${lcUsable?'is-ready':'is-mut'}" aria-hidden="true"></span><span>${lcUsable?'Configured':'Not configured'}</span></span>
-    </div>
-    <p class="am-cli-detail">Server-hosted Gemini API backup · thinking: ${esc(lc.thinking||'low')}</p>
-    ${lcUsable?'':'<p class="am-cli-hint" role="note"><span class="am-dot is-mut" aria-hidden="true"></span><span>Not configured on this server</span></p>'}
-   </div>
-   <button type="button" class="button small${lcActive?' primary':''}" data-am-use-langchain aria-pressed="${lcActive?'true':'false'}" ${busy||lcActive||!lcUsable?'disabled':''}>${lcActive?'Active':'Use LangChain backup'}</button>
-  </div>
-  ${allowance}
- </section>`;
-
- return `${headBase}${activeBadge(data)}</div>${feedback}${cliSection}${byomSection}${lcSection}`;
+ return `${headBase}${activeBadge(data)}</div>${feedback}${connectSection}${cliSection}${lcSection}`;
 }
 
 function paint(){
@@ -215,20 +189,17 @@ function paint(){
  }
 }
 
-function broadcast(providers,seq=providerMutationSeq()){
- emitProviderChange(providers,'account',seq);
+function broadcast(providers,seq=providerMutationSeq(),status=statusData){
+ emitProviderChange(providers,'account',seq,status);
 }
 
 async function fetchData(knownUser){
  const user=knownUser!==undefined?knownUser:await currentUser();
  if(!user)return null;
- const [prov,st]=await Promise.all([
+ const [providers,st]=await Promise.all([
   apiRequest('/assistant/providers'),
   apiRequest('/assistant/status').catch(()=>null),
  ]);
- const providers=prov&&!prov.byom
-  ?{...prov,byom:await apiRequest('/assistant/model').catch(()=>({connected:null,available:false,providers:{}}))}
-  :prov;
  return {providers,status:statusFromProviders(providers,st)};
 }
 
@@ -281,44 +252,21 @@ async function act(fn,okMessage,{transition='save',reFetch=false}={}){
      if(activeMutationSeq===mySeq){activeMutationSeq=0;panel.send('ok')}
      return;
     }
-    appliedSeq=mySeq;
-    pendingSync=null;
-    providersData=result;
-    statusData=statusFromProviders(providersData,statusData);
-    syncDrafts(providersData);
-    if(activeMutationSeq===mySeq)activeMutationSeq=0;
-    message=okMessage;tone='is-ok';
-    panel.send('ok');
-    broadcast(providersData,mySeq);
-   }else if(reFetch){
-    let fetched;
-    try{
-     fetched=await fetchData();
-    }catch(reloadErr){
+    let nextStatus=statusFromProviders(result,statusData);
+    if(nextStatus?.mode==='langchain'&&!nextStatus.tokens){
+     const freshSt=await apiRequest('/assistant/status').catch(()=>null);
      if(startAuth!==providerAuthEpoch()){
       if(activeMutationSeq===mySeq)activeMutationSeq=0;
       return;
      }
-     if(activeMutationSeq===mySeq)activeMutationSeq=0;
-     if(errorCode(reloadErr)==='AUTH_REQUIRED'){pendingSync=null;setSignedOut();return}
-     reloadFailed=true;
-     message=`${okMessage} Could not reload current provider settings (${reloadErr?.message||'network error'}).`;
-     tone='is-error';
-     panel.send('ok');
-     return;
+     if(freshSt)nextStatus=statusFromProviders(result,freshSt);
     }
-    if(startAuth!==providerAuthEpoch()){
-     if(activeMutationSeq===mySeq)activeMutationSeq=0;
-     return;
-    }
-    if(activeMutationSeq===mySeq)activeMutationSeq=0;
-    if(!fetched){pendingSync=null;setSignedOut();return}
-    if(mySeq<appliedSeq){panel.send('ok');return}
     appliedSeq=mySeq;
     pendingSync=null;
-    providersData=fetched.providers;
-    statusData=fetched.status;
+    providersData=result;
+    statusData=nextStatus;
     syncDrafts(providersData);
+    if(activeMutationSeq===mySeq)activeMutationSeq=0;
     message=okMessage;tone='is-ok';
     panel.send('ok');
     broadcast(providersData,mySeq);
@@ -381,12 +329,6 @@ async function act(fn,okMessage,{transition='save',reFetch=false}={}){
 }
 
 if(typeof document!=='undefined'&&document.addEventListener){
- document.addEventListener('submit',e=>{
-  const f=e.target;if(!f.closest?.('#'+ID))return;e.preventDefault();
-  const b=Object.fromEntries(new FormData(f));
-  if(f.matches('[data-am-key]'))act(()=>apiRequest('/assistant/model',b),'API model connected.',{reFetch:true});
-  if(f.matches('[data-am-model]'))act(()=>apiRequest('/assistant/model/settings',b),'Model updated.',{reFetch:true});
- });
  document.addEventListener('click',e=>{
   const t=e.target;if(!t.closest?.('#'+ID))return;
   const cliBtn=t.closest('[data-am-cli-use]');
@@ -406,36 +348,17 @@ if(typeof document!=='undefined'&&document.addEventListener){
    act(()=>apiRequest('/assistant/providers/refresh',{}),'CLI provider status refreshed.',{transition:'refresh'});
    return;
   }
-  if(t.closest('[data-am-use-byom]')){
-   const reason=unavailableProviderReason(providersData,{mode:'byom'});
-   if(reason){message=reason;tone='is-error';paint();return}
-   act(()=>apiRequest('/assistant/providers/select',{mode:'byom'}),'Switched assistant to your connected model.');
-   return;
-  }
   if(t.closest('[data-am-use-langchain]')){
    const reason=unavailableProviderReason(providersData,{mode:'langchain'});
    if(reason){message=reason;tone='is-error';paint();return}
    act(()=>apiRequest('/assistant/providers/select',{mode:'langchain'}),'Switched assistant to LangChain (Gemini API backup).');
    return;
   }
-  if(t.closest('[data-am-remove]')){
-   act(()=>apiRequest('/assistant/model/remove',{}),'Disconnected your API model.',{reFetch:true});
-   return;
-  }
   if(t.closest('[data-am-reload]')){load();return}
-  if(t.closest('[data-am-openrouter]')){
-   act(async()=>{const {url}=await apiRequest('/assistant/connect/openrouter',{});location.assign(url)},'Opening OpenRouter…');
-  }
  });
  document.addEventListener('change',e=>{
   const s=e.target;
   if(!s.closest?.('#'+ID))return;
-  if(s.matches('select[name=provider]')){
-   const o=s.selectedOptions[0],f=s.form;
-   if(f?.model)f.model.placeholder=o?.dataset.model||'Model name from your provider';
-   if(f?.apiKey)f.apiKey.placeholder=o?.dataset.hint||'';
-   return;
-  }
   if(s.matches('[data-am-cli-model]')){
    const id=s.dataset.amCliModel;
    const prev=cliDrafts.get(id)||{model:'',effort:'low'};
@@ -463,7 +386,7 @@ if(typeof document!=='undefined'&&document.addEventListener){
   pendingSync=null;
   reloadFailed=false;
   providersData=e.detail.providers;
-  statusData=statusFromProviders(providersData,statusData);
+  statusData=statusFromProviders(providersData,e.detail.status||statusData);
   syncDrafts(providersData);
   panel.send('sync');
  });

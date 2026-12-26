@@ -77,49 +77,58 @@ export function cliHintText(cli){
  return 'Unavailable';
 }
 
+export const CONNECT_AI_LOCAL_BODY='Sign in to Claude Code, Codex or Antigravity on this computer, then re-check.';
+export const CONNECT_AI_HOSTED_BODY='Using your own Claude, Codex or Antigravity plan isn’t available on the hosted site yet. The rest of Playbook works normally.';
+export const CONNECT_AI_LOCAL_COPY=`Connect your AI. ${CONNECT_AI_LOCAL_BODY}`;
+export const CONNECT_AI_HOSTED_COPY=`Connect your AI. ${CONNECT_AI_HOSTED_BODY}`;
+
 export function isProviderUnavailableError(error){
  const raw=String(error?.code||'');
- return raw==='PROVIDER_UNAVAILABLE'||(error?.status===409&&!raw.startsWith('CONFLICT'));
+ return raw==='PROVIDER_UNAVAILABLE'||(error?.status===409&&raw!=='NO_AI_CONNECTED'&&!raw.startsWith('CONFLICT'));
+}
+
+export function isNoAiConnectedError(errorOrBody,status){
+ const code=String(errorOrBody?.code||'');
+ return code==='NO_AI_CONNECTED'||(status===409&&code==='NO_AI_CONNECTED');
 }
 
 export function unavailableProviderReason(data,payload){
  if(!data||!payload)return '';
  if(payload.mode==='cli'){
+  if(!data.localCliEnabled)return 'Local CLI providers are not enabled on this server.';
   const cli=(data.cliProviders||[]).find(p=>p.id===payload.provider);
   if(!cli||!cli.usable)return cli?cliHintText(cli):'Selected CLI is unavailable.';
   return '';
  }
  if(payload.mode==='langchain'){
+  if(data.langchain?.available===false)return 'Gemini backup is not available on this site.';
   if(!data.langchain?.configured)return 'LangChain backup is not configured on this server.';
   return '';
  }
- if(payload.mode==='byom'){
-  if(!data.byom?.connected)return 'No personal model connected. Connect an API key or OpenRouter in Account first.';
-  if(data.byom?.available===false)return 'Credential key unavailable on this server.';
-  return '';
- }
- return '';
+ return 'Selected assistant provider is not supported.';
 }
 
 export function statusFromProviders(providers,prevStatus=null){
  if(!providers)return prevStatus;
  const active=providers.active||{};
- const cliList=Array.isArray(providers.cliProviders)?providers.cliProviders:[];
- const cli=active.mode==='cli'?cliList.find(p=>p.id===active.provider)||null:null;
- const byom=providers.byom?.connected||null;
- const byomUsable=Boolean(byom)&&providers.byom?.available!==false;
+ const cliList=providers.localCliEnabled&&Array.isArray(providers.cliProviders)?providers.cliProviders:[];
  const lc=providers.langchain||{};
- const mode=active.mode||'langchain';
- const configured=mode==='cli'?!!cli?.usable:mode==='byom'?byomUsable:!!lc.configured;
+ const lcAvailable=lc.available!==false;
+ const mode=active.mode==='cli'?'cli':(active.mode==='langchain'&&lcAvailable)?'langchain':'none';
+ const cli=mode==='cli'?cliList.find(p=>p.id===active.provider)||null:null;
+ const ownModel=mode==='cli';
+ const none=mode==='none';
+ const configured=mode==='cli'?!!cli?.usable:mode==='langchain'?!!lc.configured:false;
  const provider=mode==='cli'?(cli?.label||active.provider||'Local CLI')
-  :mode==='byom'?(byom?.label||active.provider||'BYOM')
-  :'Playbook (Gemini)';
+  :mode==='langchain'?'Playbook (Gemini)'
+  :null;
  const model=mode==='cli'?(active.model??cli?.models?.[0]?.id??'')
-  :mode==='byom'?(byom?.model||active.model||'')
-  :(lc.model||active.model||'');
+  :mode==='langchain'?(lc.model||active.model||'')
+  :null;
  const effort=mode==='cli'?(active.effort||'low')
-  :mode==='byom'?(active.effort||lc.thinking||'low')
-  :(lc.thinking||active.effort||'low');
+  :mode==='langchain'?(lc.thinking||active.effort||'low')
+  :null;
+ const keepLcLimits=mode==='langchain'&&prevStatus?.mode==='langchain';
  return {
   ...(prevStatus||{}),
   configured,
@@ -127,18 +136,25 @@ export function statusFromProviders(providers,prevStatus=null){
   provider,
   model,
   thinking:effort,
-  ownModel:mode!=='langchain',
-  activeProvider:active.provider??null,
+  ownModel,
+  activeProvider:none?null:(active.provider??null),
   activeModel:model,
   activeEffort:effort,
   localCliEnabled:!!providers.localCliEnabled,
   cliProviders:cliList,
-  tokens:prevStatus?.tokens,
+  langchainAvailable:lcAvailable,
+  tokens:keepLcLimits?(prevStatus?.tokens??null):null,
+  minuteRequestLimit:keepLcLimits?(prevStatus?.minuteRequestLimit??null):null,
+  globalDailyRequestLimit:keepLcLimits?(prevStatus?.globalDailyRequestLimit??null):null,
+  maxConcurrent:keepLcLimits?(prevStatus?.maxConcurrent??null):null,
+  maxOutputTokens:keepLcLimits?(prevStatus?.maxOutputTokens??null):null,
+  dailyRequestLimit:keepLcLimits?(prevStatus?.dailyRequestLimit??null):null,
  };
 }
 
 export function assistantStatusText(status){
  if(!status)return 'Assistant unavailable.';
+ if(status.mode==='none')return status.localCliEnabled?'Connect your AI to use the assistant.':'AI analysis isn’t available on the hosted site yet · free local answers work.';
  if(status.mode==='cli'){
   const cli=(status.cliProviders||[]).find(p=>p.id===status.activeProvider||p.label===status.provider);
   const label=cli?.label||status.provider||status.activeProvider||'Local CLI';
@@ -149,19 +165,22 @@ export function assistantStatusText(status){
   const eff=status.activeEffort||status.thinking;
   return `${label} · ${modelName}${eff?` · ${eff} effort`:''} (local CLI)`;
  }
- if(status.mode==='byom'||status.ownModel){
-  if(!status.configured)return 'No connected model. Connect one in Account or pick a local CLI.';
+ if(status.mode==='langchain'){
+  if(!status.configured)return 'Gemini backup is not configured on this server.';
   const model=status.activeModel||status.model;
-  return `${status.provider||'BYOM'}${model?` · ${model}`:''} (your model)`;
+  return `LangChain (Gemini API backup)${model?` · ${model}`:''}`;
  }
- if(!status.configured)return status.localCliEnabled?'Gemini backup not configured. Pick a local CLI below or connect your own model in Account.':'No model connected. Add GOOGLE_API_KEY to .env.local, or connect your own model in Account.';
- const model=status.activeModel||status.model;
- return `LangChain (Gemini API backup)${model?` · ${model}`:''}`;
+ return status.localCliEnabled?'Connect your AI to use the assistant.':'AI analysis isn’t available on the hosted site yet · free local answers work.';
 }
 
 /** Line under the input: who answers and what is left of the user's share. */
 export function usageLine(status){
  if(!status)return 'Fantasy football only';
+ if(status.mode==='none'){
+  return status.localCliEnabled
+   ?'Fantasy football only · free local answers work · connect your AI in Account for full analysis'
+   :"Fantasy football only · free local answers work · AI analysis isn't available on the hosted site yet";
+ }
  if(status.mode==='cli'){
   const cli=(status.cliProviders||[]).find(p=>p.id===status.activeProvider||p.label===status.provider);
   const label=cli?.label||status.provider||status.activeProvider||'Local CLI';
@@ -171,11 +190,7 @@ export function usageLine(status){
   const eff=status.activeEffort||status.thinking;
   return `Fantasy football only · ${label} (${modelName}${eff?`, ${eff} effort`:''}) · local CLI · not counted against Playbook limits`;
  }
- if(status.mode==='byom'||status.ownModel){
-  const prov=status.provider||status.activeProvider||'connected';
-  const model=status.activeModel||status.model;
-  return `Fantasy football only · using your ${prov} model${model?` (${model})`:''} · not counted against Playbook limits`;
- }
+ if(status.mode!=='langchain')return 'Fantasy football only';
  const t=status.tokens;
  const model=status.activeModel||status.model;
  const prefix=model?`Fantasy football only · LangChain backup (${model})`:'Fantasy football only';
@@ -210,9 +225,9 @@ export function enqueueProviderMutation(fn){
  _providerQueue=promise.then(()=>{},()=>{});
  return {seq,promise};
 }
-export function emitProviderChange(providers,source,seq=_providerSeq){
+export function emitProviderChange(providers,source,seq=_providerSeq,status=null){
  if(typeof document==='undefined'||!providers)return;
- document.dispatchEvent(new CustomEvent('playbook:assistant-provider-change',{detail:{providers,source,seq}}));
+ document.dispatchEvent(new CustomEvent('playbook:assistant-provider-change',{detail:{providers,source,seq,status}}));
 }
 
 const isCliProviderName=p=>/^(claude|claude code|codex|codex cli|agy|antigravity(\s*\(agy\))?)$/i.test(String(p||'').trim());
@@ -226,15 +241,12 @@ export function messageMeta(result,active=null){
  const rawModel=result.model!==undefined&&result.model!==null?result.model:active?.model;
  const modelText=rawModel===''||rawModel===undefined||rawModel===null?'Default model':rawModel;
  const weekPart=week!==undefined?` · saved week ${week} forecasts`:'';
- const explicitMode=result.mode==='cli'||result.mode==='byom'||result.mode==='langchain'?result.mode:null;
+ const explicitMode=result.mode==='cli'||result.mode==='langchain'?result.mode:null;
  const cliHint=isCliProviderName(result.provider)||Boolean(result.effort)||(active?.mode==='cli'&&(!result.provider||isCliProviderName(result.provider)));
- const resolvedMode=explicitMode||(result.ownModel===false?'langchain':result.ownModel===true?(cliHint?'cli':'byom'):(active?.mode||(cliHint?'cli':'langchain')));
+ const resolvedMode=explicitMode||(result.ownModel===false?'langchain':result.ownModel===true||result.mode==='own_model'?'cli':(active?.mode==='cli'||cliHint?'cli':active?.mode==='langchain'?'langchain':'cli'));
  if(resolvedMode==='cli'){
   const eff=result.effort||result.thinking||active?.effort;
   return `${result.provider||active?.provider||'Local CLI'} · ${modelText}${eff?` · ${eff} effort`:''} · local CLI · ${tokens} tokens${weekPart}`;
- }
- if(resolvedMode==='byom'){
-  return `Your ${result.provider||active?.provider||'connected'} model · ${modelText} · ${tokens} tokens${weekPart}`;
  }
  return `LangChain backup · ${modelText} · ${tokens} tokens${weekPart}`;
 }
@@ -248,7 +260,7 @@ export function captureFocusSelector(root){
  if(a.id)return `#${escAttr(a.id)}`;
  for(const attr of [
   'data-am-cli-model','data-am-cli-effort','data-am-cli-use',
-  'data-am-refresh','data-am-use-byom','data-am-use-langchain','data-am-remove','data-am-reload','data-am-openrouter',
+  'data-am-refresh','data-am-use-langchain','data-am-reload',
   'data-asw-provider','data-asw-model','data-asw-effort','data-asw-refresh',
   'data-nav',
  ]){
@@ -256,11 +268,6 @@ export function captureFocusSelector(root){
    const v=a.getAttribute(attr);
    return v?`[${attr}="${escAttr(v)}"]`:`[${attr}]`;
   }
- }
- const form=a.closest?.('form');
- if(form&&root.contains(form)&&a.name){
-  const fAttr=form.hasAttribute('data-am-model')?'[data-am-model]':form.hasAttribute('data-am-key')?'[data-am-key]':'form';
-  return `${fAttr} [name="${escAttr(a.name)}"]`;
  }
  return '';
 }
@@ -279,68 +286,19 @@ export function renderDrawerSwitcher({phase='idle',data=null,busy='',error='',no
   return '<div class="asw-bar is-loading" role="status"><span class="pb-shimmer-text">Checking AI providers…</span></div>';
  }
  if(phase==='signed-out'){
-  return '<div class="asw-bar is-signed-out"><p class="asw-signed-out-copy">Sign in to choose a local CLI provider, connected model, or Gemini backup.</p><a class="button small primary" href="#account" data-nav="account">Sign in</a></div>';
+  return '<div class="asw-bar is-signed-out"><p class="asw-signed-out-copy">Sign in to connect your AI and use the assistant.</p><a class="button small primary" href="#account" data-nav="account">Sign in</a></div>';
  }
  if(phase==='error'&&!data){
   return `<div class="asw-bar is-error"><p class="asw-feedback is-error" role="alert">${esc(error||'Could not load AI providers.')}</p><button type="button" class="button small" data-asw-refresh>Retry</button></div>`;
  }
  if(!data)return '';
- const active=data.active||{mode:'langchain'};
+ const active=data.active||{mode:'none'};
  const cliList=data.localCliEnabled&&Array.isArray(data.cliProviders)?data.cliProviders:[];
- const selectedKey=active.mode==='cli'?`cli:${active.provider||''}`:active.mode==='byom'?'byom':'langchain';
- const selectedCli=active.mode==='cli'?cliList.find(p=>p.id===active.provider)||null:null;
- const byomConnected=data.byom?.connected||null;
- const byomUsable=Boolean(byomConnected)&&data.byom?.available!==false;
- const lcConfigured=Boolean(data.langchain?.configured);
- let pillDot='is-mut',pillText='Not configured';
- if(active.mode==='cli'&&selectedCli){
-  const m=cliStatusMeta(selectedCli);
-  pillDot=m.dot;
-  pillText=m.label+(selectedCli.version?` · v${selectedCli.version}`:'');
- }else if(active.mode==='byom'){
-  pillDot=byomUsable?'is-ready':'is-warn';
-  pillText=byomUsable?'BYOM connected':byomConnected?'Credential key unavailable':'No model connected';
- }else{
-  pillDot=lcConfigured?'is-ready':'is-mut';
-  pillText=lcConfigured?'Backup ready':'Backup unconfigured';
- }
- const byomAvailable=data.byom?.available!==false;
- const byomOption=byomConnected
-  ?`<option value="byom" ${selectedKey==='byom'?'selected':''} ${!byomUsable?'disabled':''}>BYOM · ${esc(byomConnected.label||byomConnected.provider||'Connected')}${byomUsable?'':' — Credential key unavailable'}</option>`
-  :`<option value="byom" ${selectedKey==='byom'?'selected':''} disabled>${byomAvailable?'BYOM — Not connected (connect in Account)':'BYOM — Credential key unavailable'}</option>`;
- const lcOption=`<option value="langchain" ${selectedKey==='langchain'?'selected':''} ${!lcConfigured?'disabled':''}>LangChain (Gemini API backup)${lcConfigured?'':' — Not configured on this server'}</option>`;
- const providerOptions=[
-  ...cliList.map(cli=>{
-   const m=cliStatusMeta(cli),val=`cli:${cli.id}`,sel=selectedKey===val;
-   const suffix=cli.usable?'':` — ${m.label}`;
-   return `<option value="${esc(val)}" ${sel?'selected':''} ${!cli.usable&&!sel?'disabled':''}>${esc(cli.label+suffix)}</option>`;
-  }),
-  ...(byomOption?[byomOption]:[]),
-  lcOption,
- ].join('');
-
- let modelOptions='',modelDisabled=Boolean(busy);
- if(active.mode==='cli'&&selectedCli){
-  const models=Array.isArray(selectedCli.models)?selectedCli.models.slice():[];
-  const curModel=active.model??models[0]?.id??'';
-  if(!models.some(m=>m.id===curModel))models.push({id:curModel,label:curModel||'Default model'});
-  modelOptions=models.map(m=>`<option value="${esc(m.id)}" ${m.id===curModel?'selected':''}>${esc(m.label||m.id||'Default model')}</option>`).join('');
-  if(!selectedCli.usable)modelDisabled=true;
- }else if(active.mode==='byom'){
-  const m=data.byom?.connected?.model||active.model||(data.byom?.connected?'Connected model':'No model connected');
-  modelOptions=`<option value="${esc(m)}" selected>${esc(m)}</option>`;
-  modelDisabled=true;
- }else{
-  const m=data.langchain?.model||active.model||'gemini-3.1-flash-lite';
-  modelOptions=`<option value="${esc(m)}" selected>${esc(m)}</option>`;
-  modelDisabled=true;
- }
-
- const efforts=active.mode==='cli'&&Array.isArray(selectedCli?.efforts)&&selectedCli.efforts.length?selectedCli.efforts:[];
- const showEffort=efforts.length>0;
- const curEffort=active.effort||efforts[0]||'low';
- const effortOptions=(showEffort?efforts:['low']).map(e=>`<option value="${esc(e)}" ${e===curEffort?'selected':''}>${esc(effortLabel(e))}</option>`).join('');
- const effortDisabled=Boolean(busy)||!showEffort||!selectedCli?.usable;
+ const lcAvailable=data.langchain?.available!==false;
+ const lcConfigured=lcAvailable&&Boolean(data.langchain?.configured);
+ const mode=active.mode==='cli'?'cli':(active.mode==='langchain'&&lcAvailable)?'langchain':'none';
+ const selectedKey=mode==='cli'?`cli:${active.provider||''}`:mode==='langchain'?'langchain':'none';
+ const selectedCli=mode==='cli'?cliList.find(p=>p.id===active.provider)||null:null;
 
  const unusableClis=cliList.filter(c=>!c.usable);
  const hintItems=[
@@ -348,8 +306,7 @@ export function renderDrawerSwitcher({phase='idle',data=null,busy='',error='',no
    const m=cliStatusMeta(c);
    return `<span class="asw-hint-item"><span class="am-dot ${m.dot}" aria-hidden="true"></span><strong>${esc(c.label)}</strong> <span>${esc(m.label)}</span> · <code>${esc(cliHintText(c))}</code></span>`;
   }),
-  ...(!byomUsable&&(!byomAvailable||byomConnected)?['<span class="asw-hint-item"><span class="am-dot is-warn" aria-hidden="true"></span><strong>BYOM</strong> <span>Unavailable</span> · <span>Credential key unavailable</span></span>']:[]),
-  ...(!lcConfigured?['<span class="asw-hint-item"><span class="am-dot is-mut" aria-hidden="true"></span><strong>LangChain backup</strong> <span>Unavailable</span> · <span>Not configured on this server</span></span>']:[]),
+  ...(lcAvailable&&!lcConfigured?['<span class="asw-hint-item"><span class="am-dot is-mut" aria-hidden="true"></span><strong>LangChain backup</strong> <span>Unavailable</span> · <span>Not configured on this server</span></span>']:[]),
  ];
  const hintsHtml=hintItems.length?`<div class="asw-hints">${hintItems.join('')}</div>`:'';
 
@@ -357,6 +314,76 @@ export function renderDrawerSwitcher({phase='idle',data=null,busy='',error='',no
   :busy==='refreshing'?'<p class="asw-feedback" role="status"><span class="pb-shimmer-text">Re-checking local CLIs…</span></p>'
   :error?`<p class="asw-feedback is-error" role="alert">${esc(error)}</p>`
   :notice?`<p class="asw-feedback is-ok" role="status">${esc(notice)}</p>`
+  :'';
+
+ const hasAnyUsable=cliList.some(c=>c.usable)||lcConfigured;
+
+ // Mode 'none' with nothing usable: render clean Option E "Connect your AI" state (no dead select).
+ if(mode==='none'&&!hasAnyUsable){
+  const connectCopy=data.localCliEnabled?CONNECT_AI_LOCAL_COPY:CONNECT_AI_HOSTED_COPY;
+  const accountLink=data.localCliEnabled?'<div class="asw-connect-actions"><a class="button small" href="#account" data-nav="account">Open Account</a></div>':'';
+  return `<section class="asw-bar is-connect" aria-label="Connect your AI" data-asw-connect="${data.localCliEnabled?'local':'hosted'}">
+   <div class="asw-head">
+    <div class="asw-head-left">
+     <span class="asw-eyebrow">AI Provider</span>
+     <span class="asw-pill"><span class="am-dot is-mut" aria-hidden="true"></span><span>No AI connected</span></span>
+    </div>
+    ${data.localCliEnabled?`<button type="button" class="button small asw-refresh" data-asw-refresh aria-label="Re-check CLI providers" ${busy?'disabled':''}>${busy==='refreshing'?'Checking…':'↻ Re-check'}</button>`:''}
+   </div>
+   <p class="asw-connect-copy">${esc(connectCopy)}</p>
+   ${accountLink}
+   ${hintsHtml}${feedbackHtml}
+  </section>`;
+ }
+
+ let pillDot='is-mut',pillText='No AI connected';
+ if(mode==='cli'&&selectedCli){
+  const m=cliStatusMeta(selectedCli);
+  pillDot=m.dot;
+  pillText=m.label+(selectedCli.version?` · v${selectedCli.version}`:'');
+ }else if(mode==='langchain'){
+  pillDot=lcConfigured?'is-ready':'is-mut';
+  pillText=lcConfigured?'Backup ready':'Backup unconfigured';
+ }
+
+ const lcOption=lcAvailable
+  ?`<option value="langchain" ${selectedKey==='langchain'?'selected':''} ${!lcConfigured?'disabled':''}>LangChain (Gemini API backup)${lcConfigured?'':' — Not configured on this server'}</option>`
+  :'';
+ const noneOption=mode==='none'?'<option value="none" selected disabled>No AI connected</option>':'';
+ const providerOptions=[
+  noneOption,
+  ...cliList.map(cli=>{
+   const m=cliStatusMeta(cli),val=`cli:${cli.id}`,sel=selectedKey===val;
+   const suffix=cli.usable?'':` — ${m.label}`;
+   return `<option value="${esc(val)}" ${sel?'selected':''} ${!cli.usable&&!sel?'disabled':''}>${esc(cli.label+suffix)}</option>`;
+  }),
+  lcOption,
+ ].filter(Boolean).join('');
+
+ let modelOptions='',modelDisabled=Boolean(busy);
+ if(mode==='cli'&&selectedCli){
+  const models=Array.isArray(selectedCli.models)?selectedCli.models.slice():[];
+  const curModel=active.model??models[0]?.id??'';
+  if(!models.some(m=>m.id===curModel))models.push({id:curModel,label:curModel||'Default model'});
+  modelOptions=models.map(m=>`<option value="${esc(m.id)}" ${m.id===curModel?'selected':''}>${esc(m.label||m.id||'Default model')}</option>`).join('');
+  if(!selectedCli.usable)modelDisabled=true;
+ }else if(mode==='langchain'){
+  const m=data.langchain?.model||active.model||'gemini-3.1-flash-lite';
+  modelOptions=`<option value="${esc(m)}" selected>${esc(m)}</option>`;
+  modelDisabled=true;
+ }else{
+  modelOptions='<option value="" selected>No AI connected</option>';
+  modelDisabled=true;
+ }
+
+ const efforts=mode==='cli'&&Array.isArray(selectedCli?.efforts)&&selectedCli.efforts.length?selectedCli.efforts:[];
+ const showEffort=efforts.length>0;
+ const curEffort=active.effort||efforts[0]||'low';
+ const effortOptions=(showEffort?efforts:['low']).map(e=>`<option value="${esc(e)}" ${e===curEffort?'selected':''}>${esc(effortLabel(e))}</option>`).join('');
+ const effortDisabled=Boolean(busy)||!showEffort||!selectedCli?.usable;
+
+ const connectBanner=mode==='none'
+  ?`<p class="asw-connect-copy">${esc(data.localCliEnabled?CONNECT_AI_LOCAL_COPY:CONNECT_AI_HOSTED_COPY)}${data.localCliEnabled?' <a href="#account" data-nav="account">Account</a>':''}</p>`
   :'';
 
  return `<section class="asw-bar" aria-label="AI provider switcher">
@@ -367,6 +394,7 @@ export function renderDrawerSwitcher({phase='idle',data=null,busy='',error='',no
    </div>
    ${data.localCliEnabled?`<button type="button" class="button small asw-refresh" data-asw-refresh aria-label="Re-check CLI providers" ${busy?'disabled':''}>${busy==='refreshing'?'Checking…':'↻ Refresh'}</button>`:''}
   </div>
+  ${connectBanner}
   <div class="asw-grid">
    <label class="asw-field is-wide"><span>Provider</span><select id="asw-provider" data-asw-provider ${busy?'disabled':''}>${providerOptions}</select></label>
    <label class="asw-field${showEffort?'':' is-wide'}"><span>Model</span><select id="asw-model" data-asw-model ${modelDisabled?'disabled':''}>${modelOptions}</select></label>

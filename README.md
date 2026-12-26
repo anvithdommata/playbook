@@ -17,9 +17,9 @@ with a Node API, SQLite, and a vanilla-JS front end.
 | Area | What's in it |
 |---|---|
 | **League engine** | Snake drafts with timers and auto-pick, FAAB waivers with contingent drops and priorities, trades with 48-hour expiry, weekly lineup locks, standings, playoffs, season archive/rollover. Every status change (draft, claim, trade, report) goes through an explicit state machine — impossible transitions are rejected with a 409. |
-| **AI assistant (analyst + secretary)** | LangChain + Gemini. Reads loose, misspelled questions ("shud i start jefferosn or gibbs wk 9"), stays fantasy-only, answers from real per-game stats with Bklit visuals (radar stat profile, weekly PPR line, bars), and can prepare lineup moves, waiver claims with FAAB bids and trade offers — shown as a **Confirm this change?** card and sent through the normal, validated league endpoints only when the user taps Confirm. |
-| **Cost and abuse controls** | Per-user token budgets (1/20 of the owner's budget per rolling 5 hours and per week), reserved before each model call inside the same SQLite transaction as the rate limits; per-minute and global daily caps; one in-flight request per user; prompt-injection and off-topic screening before any tokens are spent. |
-| **Bring your own model** | Users can connect their own Gemini / OpenAI / Anthropic / OpenRouter key (or sign in with OpenRouter via OAuth PKCE). Keys are AES-256-GCM encrypted server-side and never returned to the browser. |
+| **AI assistant (analyst + secretary)** | Uses your signed-in local CLI plan (Claude, Codex, or Antigravity), with an optional local-only Gemini backup (disabled in production). Reads loose, misspelled questions ("shud i start jefferosn or gibbs wk 9"), stays fantasy-only, answers from real per-game stats with Bklit visuals (radar stat profile, weekly PPR line, bars), and can prepare lineup moves, waiver claims with FAAB bids and trade offers — shown as a **Confirm this change?** card and sent through the normal, validated league endpoints only when the user taps Confirm. |
+| **Cost and abuse controls** | Local CLI plans skip owner-quota limits (minute/daily/token caps and the 700-token output cap) while keeping one in-flight request per user, a separate CLI process cap (default 8), and all safety/on-topic/injection guardrails. Local-only shared Gemini keeps per-user token budgets (1/20 per 5 hours and per week), per-minute/daily caps, and a shared concurrency cap. |
+| **Your own AI plan** | People use the Claude, Codex, or Antigravity subscription they already have through their local CLI — no OpenRouter or personal API keys. Shared Gemini is disabled in production. |
 | **Live data** | ESPN scoreboard and news, Sleeper projections/stats/trending, with a shared cache that serves the last good data (clearly marked stale) when a provider fails. Missing values are shown as missing — never as zero. |
 | **Front end** | Mobile-first UI with a bottom tab bar, bottom-sheet player cards (drag to dismiss), a Duolingo-style league setup, Airbnb-style player search and filters, Bklit charts, light/dark themes, reduced-motion support. |
 
@@ -37,8 +37,8 @@ flowchart LR
   B[Browser<br/>vanilla JS modules] -->|same-origin JSON| API[Node HTTP API<br/>server.mjs + backend/]
   API --> DB[(SQLite<br/>WAL, transactions)]
   API --> LE[League engine<br/>explicit lifecycles]
-  API --> AS[Assistant<br/>LangChain]
-  AS --> G[Gemini / user's own model]
+  API --> AS[Assistant]
+  AS --> G[Local CLI plan / dev Gemini]
   AS -->|validated proposals| LE
   API --> FEED[Cached sources<br/>ESPN · Sleeper]
   NFL[NFL Predictions repo<br/>model outputs] -.snapshot contract.-> API
@@ -53,7 +53,7 @@ flowchart LR
 - Passwords hashed with scrypt and unique salts; opaque session tokens stored hashed; HttpOnly, SameSite=Strict cookies; Secure cookies behind HTTPS.
 - Origin check and JSON content-type required on every mutating request; per-IP request limits.
 - Optional TOTP MFA; admin routes require ADMIN role (and MFA in production).
-- User API keys encrypted at rest (AES-256-GCM); the assistant's system prompt, model and limits are server-controlled and cannot be overridden by the browser.
+- The assistant's system prompt, model rules, CLI sandbox/tool lockdown, and limits are server-controlled and cannot be overridden by the browser.
 - No secrets, databases or user data are committed — see `.gitignore` and `prototype/.env.example`.
 
 ## Run it locally
@@ -61,7 +61,7 @@ flowchart LR
 ```bash
 cd prototype
 npm ci
-cp .env.example .env.local      # optional: add GOOGLE_API_KEY for the assistant
+cp .env.example .env.local      # optional: add GOOGLE_API_KEY for local-only Gemini backup
 node server.mjs                 # http://127.0.0.1:4173
 ```
 

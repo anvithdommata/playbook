@@ -31,13 +31,13 @@ Authentication: asynchronous scrypt with unique salts, hashed opaque session tok
 
 To scale horizontally: migrate the account/league repository to PostgreSQL, keep sessions and rate limits in shared storage, run stateless API replicas behind managed HTTPS load balancing, keep forecast snapshots versioned/cached, and move training, waiver scheduling and AI jobs to durable workers. Add autoscaling only after representative load tests. Model training never runs inside an HTTP request. Deployment remains local-only until the owner authorizes publication.
 
-## Gemini API setup
+## Assistant setup
 
-Paste a Gemini API key into `.env.local` after `GOOGLE_API_KEY=`. This file is ignored by Git/Docker; the API reads it on each request, so saving a new key does not require a restart. Never paste the key in chat, a browser field, source code or a shell command. The existing Gemini chat subscription is separate from this API configuration. Sign in to Playbook and open Ask Assistant. The backend selects Gemini 3.1 Flash-Lite, explicit low thinking, at most 700 total output tokens (including reasoning), and no retries or paid search. No account email, password, invite code, other-user bids, full model, or model weights are included in prompts. Optional league context is restricted by server membership checks and only includes the caller's FAAB balance/waiver-owned players.
+Playbook supports signed-in local CLI plans (Claude Code, Codex CLI, or Antigravity). For local development only, you can also paste a Gemini API key into `.env.local` after `GOOGLE_API_KEY=` as a shared backup; it is never used when `NODE_ENV=production`. Never paste keys in chat, a browser field, source code or a shell command. Local Gemini selects Gemini 3.1 Flash-Lite, explicit low thinking, at most 700 total output tokens, and no retries or paid search; CLI plans skip owner-quota caps while keeping all safety, sandbox, privacy, confirmation and chart guardrails. No account email, password, invite code, other-user bids, full model, or model weights are included in prompts.
 
-The key was verified with one neutral API prompt. Assistant tests use a fake provider; they never consume tokens. Set a Google project billing/quota cap separately: local request caps are not a provider-wide hard dollar budget. The assistant's current data is an archived Week 7 board; it has no live injuries/news, full roster, or write tools. Prompts and conversation messages are not saved by Playbook, but daily request/token counts are persisted. External LangSmith tracing is disabled.
+Assistant tests use fake providers and never make external model or CLI calls. Prompts and conversation messages are not saved by Playbook.
 
-See [Assistant controls](ASSISTANT-CONTROLS.md) for the current server-side system prompt, configurable Gemini model/thinking/output cap, persistent per-user minute/day quotas and app-wide daily budget. Earlier fixed limits above describe the defaults; configuration now controls them. Bring-your-own-model support is planned for later.
+See [Assistant controls](ASSISTANT-CONTROLS.md) for the server-side system prompt, local CLI limits, and local-only Gemini backup quotas.
 
 Current integration: [Read-only assistant tools](ASSISTANT-TOOLS.md) supersedes the earlier partial-roster description. Native full rosters, saved starters, scoring, locks and matchup now connect to bounded LangChain tools; current news/game feeds remain pending. Comparisons and eligible single-swap previews use dated matching forecasts and deterministic decision cards.
 

@@ -15,9 +15,8 @@ import { createPlayerCatalog } from './player-catalog.mjs';
 import { leagueLimits } from './league-format.mjs';
 import { createLeagueEngine } from './league-engine.mjs';
 import { createLeagueWorkspace } from './league-workspace.mjs';
-import { createAssistant, readLocalEnv } from './assistant.mjs';
+import { createAssistant } from './assistant.mjs';
 import { createCliProviders } from './assistant-cli-providers.mjs';
-import { createModelCredentials, credentialKey } from './assistant-providers.mjs';
 import { readFile } from 'node:fs/promises';
 import { randomBytes, randomUUID, createHash, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -71,10 +70,6 @@ for (const route of [
   'assistant',
   'assistant/providers/select',
   'assistant/providers/refresh',
-  'assistant/model/settings',
-  'assistant/model/remove',
-  'assistant/connect/openrouter',
-  'assistant/connect/openrouter/complete',
   'leagues/join',
   'admin/catalog',
   'admin/model-config',
@@ -83,7 +78,6 @@ for (const route of [
   methods.set('/api/' + route, 'POST');
 }
 for (const route of [
-  'assistant/model',
   'leagues',
   'sheets',
   'notifications',
@@ -178,7 +172,6 @@ export function createApi(
     modelReadinessReader = readModelReadiness,
     playerResearch,
     assistantOptions = {},
-    credentialFetcher,
   } = {},
 ) {
   const isDevPreview = () => Boolean(devPreviewAuth) && process.env.NODE_ENV !== 'production';
@@ -190,13 +183,6 @@ export function createApi(
     return value === origin || (allowLoopbackOrigins && process.env.NODE_ENV !== 'production' &&
       !process.env.PUBLIC_ORIGIN && aliases.has(value));
   }
-  const credentials = createModelCredentials(db, {
-    getKey:
-      assistantOptions.getCredentialKey ||
-      (async () => credentialKey(process.env, await readLocalEnv())),
-    origin,
-    ...(credentialFetcher ? { fetcher: credentialFetcher } : {}),
-  });
   // Player research is created further down; this closure only runs at request time.
   // Forecast snapshots use NFL (GSIS) IDs; research uses catalog IDs. Match by ID, then GSIS ID, then exact name.
   const readResearch = async (players) => {
@@ -222,7 +208,7 @@ export function createApi(
     );
   };
   const assistant = createAssistant(db, {
-    credentials, readResearch, cliProviders: createCliProviders(), ...assistantOptions,
+    readResearch, cliProviders: createCliProviders(), ...assistantOptions,
   });
   const idleMs = Number(process.env.SESSION_IDLE_MS || 7200000);
   if (!Number.isSafeInteger(idleMs) || idleMs <= 0) throw Error('Invalid SESSION_IDLE_MS');
@@ -660,38 +646,6 @@ export function createApi(
     return send(200, await assistant.refreshProviders(user));
   }
 
-  // User-connected models. Keys are write-only from the browser's point of view.
-  async function getConnectedModel({ user, send }) {
-    return send(200, await credentials.status(user));
-  }
-
-  async function connectModel({ req, route, user, send }) {
-    const v = await credentials.save(user, await body(req, route));
-    audit(user.id, 'assistant.model.connect', { provider: v.provider, source: 'api_key' });
-    return send(200, { connected: v });
-  }
-
-  async function updateModel({ req, route, user, send }) {
-    return send(200, { connected: await credentials.setModel(user, await body(req, route)) });
-  }
-
-  async function removeModel({ req, route, user, send }) {
-    await body(req, route);
-    audit(user.id, 'assistant.model.remove', {});
-    return send(200, credentials.remove(user));
-  }
-
-  async function startOpenRouter({ req, route, user, send }) {
-    await body(req, route);
-    return send(200, await credentials.startOpenRouter(user));
-  }
-
-  async function finishOpenRouter({ req, route, user, send }) {
-    const v = await credentials.finishOpenRouter(user, await body(req, route));
-    audit(user.id, 'assistant.model.connect', { provider: 'openrouter', source: 'oauth' });
-    return send(200, { connected: v });
-  }
-
   async function askAssistant({ req, route, user, send }) {
     return send(200, await assistant.answer(user, await body(req, route)));
   }
@@ -782,12 +736,6 @@ export function createApi(
     ['GET /api/assistant/providers', getProviders],
     ['POST /api/assistant/providers/select', selectProvider],
     ['POST /api/assistant/providers/refresh', refreshProviders],
-    ['GET /api/assistant/model', getConnectedModel],
-    ['POST /api/assistant/model', connectModel],
-    ['POST /api/assistant/model/settings', updateModel],
-    ['POST /api/assistant/model/remove', removeModel],
-    ['POST /api/assistant/connect/openrouter', startOpenRouter],
-    ['POST /api/assistant/connect/openrouter/complete', finishOpenRouter],
     ['POST /api/assistant', askAssistant],
     ['GET /api/projections', getProjections],
     ['GET /api/leagues', listLeagues],

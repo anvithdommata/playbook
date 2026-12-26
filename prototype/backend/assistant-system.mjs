@@ -45,4 +45,7 @@ Each action is one of:
 {"type":"trade_offer","team":"Team <n>","give":["<your player>"],"receive":["<their player>"]}
 At most 3 actions. "answer" is plain text for the manager (no JSON, no markdown tables).`;
 
+// Local CLI models do not need the owner-quota word cap; keep all other rules identical.
+export const SYSTEM_OWN=SYSTEM.replace(' At most 150 words.','');
+
 export const CLASSIFY_NOTE='This question did not use clear fantasy football wording. Decide whether it is about fantasy football. If not, set offTopic to true. If it might be but is too vague, ask one short question in "clarify".';

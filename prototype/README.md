@@ -47,11 +47,11 @@ Local-only. No source uploaded or site deployed. No phone or Swift work is in sc
 
 Player portraits were fetched from Sleeper's public CDN using matched player IDs; source manifest is `dist/portraits/sources.json`. Confirm asset and commercial data licensing before release. Bklit vendor components retain their MIT license in `dist/BKLIT-LICENSE.txt`.
 
-## Gemini assistant
+## Assistant setup
 
-The drawer now calls an authenticated server-side LangChain + ChatGoogle pipeline, defaulting to gemini-3.1-flash-lite with explicit low thinking. `.env.local` supplies GOOGLE_API_KEY and is ignored by Git and Docker. Do not paste the key into chat or client code. Config is reloaded on each request. The assistant sends the question plus up to ten relevant archived player records and, optionally, an authorized league's own balance/waiver-owned IDs to Google. It never sends account email/passwords or other users' bids. No chat history is replayed. Outputs are capped at 700 tokens (including provider reasoning); per-user quota is 25 requests per UTC day, with one in flight and two globally. There is no automatic retry or expensive-model fallback. Tracing is disabled. Errors remain errors; no synthetic answer is substituted.
+Playbook uses signed-in local CLI plans (Claude Code, Codex CLI, or Antigravity) so users do not pay API prices through OpenRouter or personal API keys. In local development, `.env.local` can also supply `GOOGLE_API_KEY` for an optional LangChain + `ChatGoogle` backup (defaulting to `gemini-3.1-flash-lite` with low thinking, a 700-token output cap, and per-minute/daily/rolling token quotas). In production (`NODE_ENV=production`), shared Gemini is always disabled and local CLIs stay off by default (`PLAYBOOK_LOCAL_CLI_PROVIDERS=true` opts in).
 
-A neutral provider smoke test returned “Playbook connected” using 11 input tokens and 111 output tokens (108 reasoning). This confirms the key/model/low setting; it does not validate football answer quality. `npm run check:assistant` covers context bounds, authorization, quotas, missing keys, concurrency and token usage with no external requests.
+CLI turns skip owner-quota caps (minute/daily/token budgets, the 700-token output cap, and the 150-word prompt cap) while keeping one in-flight request per user, a separate CLI process concurrency cap (`PLAYBOOK_ASSISTANT_CLI_CONCURRENT_LIMIT`, default 8), 45-second timeouts, CLI sandbox/tool/MCP lockdown, and all on-topic, prompt-injection, privacy, action-confirmation and chart rules. `npm run check:assistant` covers context bounds, authorization, quotas, production lockdown, concurrency and token usage with no external requests.
 
 ## Fantasy-only assistant policy
 
@@ -59,7 +59,7 @@ Supported tasks are projections, player comparison, hypothetical trade calculati
 
 Personalized roster/waiver/trade recommendations currently return a missing-data explanation because complete rosters, free agents, replacement slots and season-long valuation are not connected. Predraft supports general strategy, not invented ADP or draft ranks from single-week points. The UI exposes task selection and exact-name trade sides. Tests cover scope refusal without model calls, arithmetic, missing data, predraft guardrails and feed failure behavior.
 
-See [Assistant controls](ASSISTANT-CONTROLS.md) for the current server-side system prompt, configurable Gemini model/thinking/output cap, persistent per-user minute/day quotas and app-wide daily budget. Earlier fixed limits above describe the defaults; configuration now controls them. Bring-your-own-model support is planned for later.
+See [Assistant controls](ASSISTANT-CONTROLS.md) for the current server-side system prompt, local CLI provider controls, and local-only Gemini backup limits.
 
 Current integration: [Read-only assistant tools](ASSISTANT-TOOLS.md) supersedes the earlier partial-roster description. Native full rosters, saved starters, scoring, locks and matchup now connect to bounded LangChain tools; current news/game feeds remain pending. Comparisons and eligible single-swap previews use dated matching forecasts and deterministic decision cards.
 

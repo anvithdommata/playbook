@@ -24,7 +24,7 @@ assert.equal(answer.model,config.model);assert.equal(answer.usage.inputTokens,20
 for(let i=1;i<25;i++)await assistant.answer(user,{question:'Who leads Playbook projections?'});
 await assert.rejects(()=>assistant.answer(user,{question:'More fantasy projections?'}),e=>e.status===429);assert.equal(calls,25);
 assert.equal(db.prepare('SELECT input_tokens FROM assistant_usage WHERE user_id=?').get(user.id).input_tokens,5000);
-const missing=createAssistant(db,{getConfig:async()=>({...config,key:''}),readSnapshot:async()=>snapshot});await assert.rejects(()=>missing.answer(other,{question:'Explain Playbook projections'}),e=>e.status===503);
+const missing=createAssistant(db,{getConfig:async()=>({...config,key:''}),readSnapshot:async()=>snapshot});await assert.rejects(()=>missing.answer(other,{question:'Explain Playbook projections'}),{status:409,code:'NO_AI_CONNECTED'});
 let release;const gate=new Promise(r=>release=r);const concurrent=createAssistant(db,{getConfig:async()=>config,readSnapshot:async()=>snapshot,invoke:async()=>{await gate;return {text:'Answer'}}});const pending=concurrent.answer(other,{question:'Compare NFL projections'});await new Promise(r=>setTimeout(r,10));await assert.rejects(()=>concurrent.answer(other,{question:'Compare NFL players'}),e=>e.status===429);release();await pending;
 const model=new ChatGoogle({model:config.model,apiKey:config.key,platformType:'gai',reasoningEffort:'low',maxOutputTokens:700,maxRetries:0});assert.equal(model.model,config.model);
 const predraft=await assistant.answer({id:'draft-user'},{question:'Help prepare for a fantasy PPR draft',task:'predraft'});assert.equal(predraft.task,'predraft');assert.match(seen.at(-1).evidence,/No ADP/);
