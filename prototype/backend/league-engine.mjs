@@ -300,42 +300,16 @@ export function createLeagueEngine(db, h) {
     });
   }
   const retryAfter = new Map();
-  async function tick() {
-    const now = Date.now();
-    for (const [key, time] of retryAfter) if (time <= now) retryAfter.delete(key);
-    async function attempt(league, kind, work) {
-      const key = kind + ':' + league;
-      if (retryAfter.has(key)) return;
-      try {
-        await transaction(work, 'league:' + league);
-      } catch (error) {
-        // A busy database is not the league's fault: try again soon and leave no failure record.
-        retryAfter.set(key, now + (error.status === 503 ? 5000 : 600000));
-        if (error.status === 503) return;
-        try {
-          await audit('league-worker', 'worker.failure', {
-            league,
-            kind,
-            code: error.code || 'INTERNAL',
-          });
-        } catch {
-          console.error('Worker audit unavailable', kind, league);
-        }
-      }
-    }
-    /** Different leagues can settle side by side; keep most connections free for people using the app. */
-    async function each(leagues, work) {
-      const queue = leagues.map((row) => row.league);
-      await Promise.all(
-        Array.from({ length: Math.min(4, queue.length) }, async () => {
-          while (queue.length) await work(queue.shift());
-        }),
-      );
-    }
-    await each(await all('SELECT league FROM drafts WHERE due_at<=?', now), (league) =>
-      attempt(league, 'autopick', async () => {
+  async function findDue(now = Date.now()) {
+    return all(`SELECT 'autopick' AS kind, league, due_at AS deadline FROM drafts WHERE due_at<=?
+      UNION ALL SELECT 'waiver', league, deadline FROM waiver_runs WHERE deadline<=?`, now, now);
+  }
+  async function runLeague({ kind, league, deadline }) {
+    const result = await transaction(async () => {
+      if (deadline > Date.now()) return;
+      if (kind === 'autopick') {
         const d = await getDraft(league);
-        if (draftPhase(d, now) !== 'AWAITING_AUTOPICK') return;
+        if (d?.deadline !== deadline || draftPhase(d) !== 'AWAITING_AUTOPICK') return;
         const owner = onClock(d);
         const queue = JSON.parse(
           (await one('SELECT players FROM draft_queues WHERE league=? AND owner=?', league, owner))
@@ -347,7 +321,10 @@ export function createLeagueEngine(db, h) {
         const available = [...queue, ...index.ids().sort()].find(
           (p) => index.has(p) && !taken.has(p),
         );
-        if (available) return pick(league, d, available, true);
+        if (available) {
+          await pick(league, d, available, true);
+          return d.revision;
+        }
         d.status = next(DRAFT, d.status, 'stall');
         delete d.stalled;
         await saveDraft(league, d);
@@ -357,15 +334,42 @@ export function createLeagueEngine(db, h) {
           'draft.stalled',
           { reason: 'No available player' },
         );
-      }),
-    );
-    await each(await all('SELECT league FROM waiver_runs WHERE deadline<=?', now), (league) =>
-      attempt(league, 'waiver', async () => {
-        // Another server may have settled this league while we waited for the lock.
-        if (await one('SELECT 1 FROM waiver_runs WHERE league=? AND deadline<=?', league, now))
-          await settle(league);
-      }),
-    );
+        return d.revision;
+      }
+      if (kind === 'waiver' && await one('SELECT 1 FROM waiver_runs WHERE league=? AND deadline=?', league, deadline)) {
+        await settle(league);
+        return true;
+      }
+    }, 'league:' + league);
+    // A numeric result is the committed draft revision, including a stalled draft.
+    return result;
+  }
+  async function recordFailure({ league, kind }, error) {
+    try {
+      await audit('league-worker', 'worker.failure', { league, kind, code: error.code || 'INTERNAL' });
+    } catch {
+      console.error('Worker audit unavailable', kind, league);
+    }
+  }
+  async function tick(rows, concurrency = 4, execute = runLeague, stopping = () => false) {
+    rows ??= await findDue();
+    const now = Date.now();
+    for (const [key, retry] of retryAfter) if (retry.time <= now) retryAfter.delete(key);
+    let cursor = 0;
+    await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, async () => {
+      while (!stopping() && cursor < rows.length) {
+        const row = rows[cursor++];
+        const key = row.kind + ':' + row.league;
+        if (retryAfter.get(key)?.deadline === row.deadline) continue;
+        try {
+          await execute(row);
+        } catch (error) {
+          const busy = error.status === 503;
+          retryAfter.set(key, { deadline: row.deadline, time: Date.now() + (busy ? 5000 : 600000) });
+          if (!busy) await recordFailure(row, error);
+        }
+      }
+    }));
   }
   // Immutable stat_imports rows are keyed by their UUID; seasonGzipCache also verifies the freshly computed metadata JSON.
   const statCache = lru(256);
@@ -1416,5 +1420,5 @@ export function createLeagueEngine(db, h) {
     send(response?.status ?? 200, response?.result ?? { ok: true });
     return true;
   }
-  return { handle, fastRead, sendSharedStats, tick, noDraft, pendingAllowed, notify, seasonView };
+  return { handle, fastRead, sendSharedStats, tick, findDue, runLeague, recordFailure, noDraft, pendingAllowed, notify, seasonView };
 }

@@ -54,6 +54,7 @@ async function connectServer(connectionString, max) {
   });
   return {
     ...wrap(pool),
+    poolStats: () => ({ max: pool.options.max, active: pool.totalCount - pool.idleCount, idle: pool.idleCount, waiting: pool.waitingCount }),
     async begin(work) {
       const client = await pool.connect();
       let broken;
@@ -148,6 +149,7 @@ export async function openDatabase(
   };
   const db = {
     embedded: !server,
+    poolStats: driver.poolStats,
     isOpen: true,
     one: async (sql, ...args) => (await query(sql, args)).rows[0],
     all: async (sql, ...args) => (await query(sql, args)).rows,
