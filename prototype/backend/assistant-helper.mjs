@@ -105,6 +105,7 @@ export function createHelper(db, redis, env = process.env) {
         }
       } catch { ws.close(1008); }
     });
+    if (!await db.one('SELECT 1 FROM helper_devices WHERE connection=?', connection)) return ws.close(4001);
     ws.send(JSON.stringify({ type: 'ready', providers: entries.map(p => p.id), ...(m.code && { token }) }));
   }
 
@@ -139,7 +140,8 @@ export function createHelper(db, redis, env = process.env) {
         const reports = online.flatMap(d => d.health).filter(h => h.id === entry.id);
         const h = reports.find(h => h.usable) || reports.find(h => h.installed);
         return { ...entry, installed: false, usable: false, version: null, ...h,
-          auth: h?.usable ? 'authenticated' : 'unknown', authDetail: null,
+          disconnected: !online.length,
+          auth: h?.usable ? 'authenticated' : h?.installed ? 'unauthenticated' : 'unknown', authDetail: null,
           hint: !online.length ? 'Connect your computer and refresh providers.' : h?.usable ? null :
             h?.installed ? 'Sign in: ' + entry.loginHint : 'Check ' + entry.label + ' on your computer.' };
       });

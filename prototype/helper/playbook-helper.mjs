@@ -18,8 +18,11 @@ export function endpoint(site) {
   return url;
 }
 
-const exact = (m, keys) => m && typeof m === 'object' && Object.keys(m).sort().join(' ') === keys &&
-  Object.keys(m).every(key => !key.includes(' '));
+function exact(m, keys) {
+  const fields = keys.split(' ');
+  return m && typeof m === 'object' && Object.keys(m).length === fields.length &&
+    fields.every(key => Object.hasOwn(m, key));
+}
 const validId = id => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
 
 export function validRequest(m) {
@@ -40,12 +43,20 @@ async function saveToken(file, token) {
       run('icacls.exe', [file, '/inheritance:r', '/grant:r', '*' + sid + ':F']);
     }
     await handle.writeFile(token);
-  } finally { await handle.close(); }
+  } catch (error) {
+    await handle.close();
+    await unlink(file).catch(() => {});
+    throw error;
+  }
+  await handle.close();
 }
 
 export function connect(url, credentials, { save = async () => {}, env = process.env, log = console.log } = {}) {
   const ws = new WebSocket(url, { maxPayload: 256 * 1024, handshakeTimeout: 10000, perMessageDeflate: false });
   const deps = { env: { ...env, PLAYBOOK_LOCAL_CLI_PROVIDERS: 'true' } };
+  for (const key of Object.keys(deps.env))
+    if (/^(OPENAI_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY|CODEX_API_KEY)$/i.test(key))
+      delete deps.env[key];
   const send = data => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data)); };
   let active, providers, checking = false;
   async function health() {
@@ -107,6 +118,7 @@ async function main() {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, createHash('sha256').update(url.origin).digest('hex') + '.token');
   const token = await readFile(file, 'utf8').catch(e => { if (e.code !== 'ENOENT') throw e; });
+  if (token !== undefined && !/^[0-9a-f]{64}$/.test(token)) throw Error('Invalid device token');
   let code;
   if (!token) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -120,7 +132,8 @@ async function main() {
     if (status === 4001) {
       unlink(file).catch(() => {});
       console.error('Pairing expired or removed. Get a new code and run the command again.');
-    } else console.log('Disconnected. Run the command again to reconnect.');
+    } else if (status === 4002) console.error('This computer is already connected. Wait 35 seconds after a lost connection.');
+    else console.log('Disconnected. Run the command again to reconnect.');
   });
 }
 
