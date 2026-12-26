@@ -1,4 +1,4 @@
-import { isIP } from 'node:net';
+import { createRateLimit } from './rate-limit.mjs';
 import { dataPath } from './data-path.mjs';
 import { readLiveStatus } from './live-status.mjs';
 import { readModelReadiness, selectArtifact, fallbackContext } from './model-readiness.mjs';
@@ -157,25 +157,6 @@ export async function checkPassword(password, encoded) {
   const actual = Buffer.from(await derive(password, salt, 64));
   return timingSafeEqual(actual, Buffer.from(hash, 'hex'));
 }
-function clientNetwork(ip, family = isIP(ip)) {
-  if (family !== 6) return ip;
-  if (ip.length > 7 && ip.slice(0, 7).toLowerCase() === '::ffff:' && isIP(ip.slice(7)) === 4) {
-    return ip.slice(7);
-  }
-  const [left, right] = new URL('http://[' + ip.split('%')[0] + ']/').hostname
-    .slice(1, -1)
-    .split('::');
-  const head = left ? left.split(':') : [],
-    tail = right ? right.split(':') : [];
-  const groups = [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail];
-  // IPv4-mapped (::ffff:a.b.c.d) is one IPv4 client, not a shared /64.
-  if (groups.slice(0, 6).join(':') === '0:0:0:0:0:ffff') {
-    const hi = parseInt(groups[6], 16),
-      lo = parseInt(groups[7], 16);
-    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
-  }
-  return groups.slice(0, 4).join(':');
-}
 export async function createApi(
   db,
   {
@@ -258,43 +239,10 @@ export async function createApi(
     }
     return user;
   }
-  const trustProxy = /^(1|true)$/.test(process.env.TRUST_PROXY);
-  const buckets = new Map();
-  let nextPrune = 0;
-  function rateLimit(req, route, now) {
-    const forwarded = trustProxy
-      ? (req.headers['x-real-ip'] ?? req.headers['x-forwarded-for']?.split(',').at(-1))?.trim()
-      : undefined;
-    const forwardedFamily = forwarded ? isIP(forwarded) : 0;
-    const ip = forwardedFamily ? forwarded : req.socket.remoteAddress;
-    const family = forwardedFamily || isIP(ip);
-    if (!family) fail(429, 'Too many requests. Try again shortly.');
-    const safeAuthRead =
-      ['GET', 'HEAD'].includes(req.method) &&
-      (route === '/api/auth/me' || route === '/api/auth/mfa/status');
-    const auth = route.startsWith('/api/auth/') && !safeAuthRead;
-    const key = clientNetwork(ip, family) + (auth ? ':auth' : ':api');
-    if (now >= nextPrune || (!buckets.has(key) && buckets.size >= bucketCap)) {
-      // Fixed windows expire in insertion order.
-      for (const [id, bucket] of buckets) {
-        if (bucket.until > now) break;
-        buckets.delete(id);
-      }
-      nextPrune = now + 60000;
-    }
-    let bucket = buckets.get(key);
-    if (!bucket || bucket.until <= now) {
-      buckets.delete(key);
-      if (buckets.size >= bucketCap) fail(429, 'Too many requests. Try again shortly.');
-      bucket = { count: 0, until: now + 60000 };
-      buckets.set(key, bucket);
-    }
-    if (++bucket.count > (auth ? 30 : 240))
-      fail(429, 'Too many requests. Try again shortly.', 'RATE_LIMITED');
-  }
   const fail = (status, message, code = statusCodes[status]) => {
     throw Object.assign(new Error(message), { status, code });
   };
+  const rateLimit = createRateLimit(redis, bucketCap, fail);
   const { one, all, run, transaction } = db;
   const audit = (actor, action, detail) =>
     run(
@@ -1006,8 +954,8 @@ export async function createApi(
           fail(415, 'JSON required');
       }
       const now = Date.now();
-      rateLimit(req, route, now);
       const token = cookieSessionRe.exec(req.headers.cookie || '')?.[1];
+      await rateLimit(req, route, now, token);
       const researchRoute = playerResearchRoute.exec(route);
       if (researchRoute && method === 'GET') {
         if ([...url.searchParams.keys()].some((k) => !['season', 'week'].includes(k)))
