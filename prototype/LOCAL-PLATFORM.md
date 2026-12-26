@@ -32,7 +32,7 @@ The app speaks Postgres in two ways:
 - **Local (default):** the same engine embedded in the app (PGlite), stored in `data/postgres`. Nothing to install. It updates its own schema.
 - **Server:** set `DATABASE_URL=postgres://...`. Run `npm run migrate` once per release before starting app servers; they refuse to start on an out-of-date schema. Production (`NODE_ENV=production`) requires this.
 
-Server settings: `PG_POOL_MAX` connections per app server (10), `PG_CONNECT_TIMEOUT_MS` (5000), `PG_STATEMENT_TIMEOUT_MS` (10000). Size the total for the database, not for the number of app servers: with four servers on a 2-CPU Postgres, 3 connections each beat 10.
+Server settings: `PG_POOL_MAX` connections per app server (10; Docker and Kubernetes set 4), `PG_CONNECT_TIMEOUT_MS` (5000), `PG_STATEMENT_TIMEOUT_MS` (10000). Size the total for the database, not for the number of app servers: with four servers on a 2-CPU Postgres, 3 connections each beat 10.
 
 **Data from the old SQLite version:** on the first local start with an empty database, the app copies `data/playbook.sqlite` across, all or nothing. The old file is only read and stays where it is. For a server, run `npm run import:sqlite -- OLD_FILE` with `DATABASE_URL` set.
 

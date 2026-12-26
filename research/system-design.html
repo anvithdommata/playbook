@@ -37,7 +37,7 @@ th{font-weight:600}
 <body>
 <figure>
 <div class="scroll">
-<svg viewBox="0 0 760 910" role="img" aria-label="Requests go from browsers through Cloudflare and NGINX to three app servers, which share Redis and Postgres. Two workers take jobs from Redis and settle them in Postgres.">
+<svg viewBox="0 0 760 910" role="img" aria-label="Requests go from browsers through Cloudflare and NGINX to three app servers, which share Redis and Postgres. Two workers take jobs from Redis and settle them in Postgres. Postgres is backed up every night, and every part is measured.">
 <defs>
 <marker id="e" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z" fill="context-stroke"/></marker>
 </defs>
@@ -100,13 +100,17 @@ th{font-weight:600}
 <path class="a" d="M100 584V668H208" marker-end="url(#e)"/>
 <text class="q l" x="112" y="620">due jobs</text>
 <path class="a key" d="M470 668H580V586" marker-end="url(#e)"/>
-<text class="q l" x="592" y="630">one lock per league</text>
+<text class="q" x="570" y="613" style="text-anchor:end">one lock per league</text>
+
+<path class="a" d="M625 584V626" marker-end="url(#e)"/>
+<rect class="box" x="606" y="628" width="138" height="80" rx="6"/>
+<text class="t" x="675" y="655">Backups</text><text class="q" x="675" y="675">nightly, test-restored,</text><text class="q" x="675" y="692">7 kept</text>
 
 <rect class="box" x="210" y="628" width="260" height="80" rx="6"/>
 <text class="t" x="340" y="655">Workers 1 and 2</text><text class="q" x="340" y="675">waivers, autopicks, NFL data</text><text class="q" x="340" y="692">if one dies, the other finishes</text>
 
 <rect class="box" x="40" y="742" width="600" height="56" rx="6"/>
-<text class="t" x="340" y="766">Prometheus and Grafana</text><text class="q" x="340" y="785">collect speed, errors, queue and cache numbers</text>
+<text class="t" x="340" y="766">Prometheus, Grafana, Alertmanager and logs</text><text class="q" x="340" y="785">dashboards, alerts to Discord, and one ID that follows a request through every log</text>
 
 <rect class="box" x="40" y="844" width="230" height="56" rx="6"/>
 <text class="t" x="155" y="867">Terraform</text><text class="q" x="155" y="886">infrastructure as files</text>
@@ -116,7 +120,7 @@ th{font-weight:600}
 <text class="t" x="525" y="867">AWS version, never launched</text><text class="q" x="525" y="886">ALB, EKS, RDS, ElastiCache</text>
 </svg>
 </div>
-<figcaption>Solid boxes are built and tested on one PC. Dashed boxes are only written down: the Cloudflare tunnel is configured but never switched on, and nothing exists in AWS. The blue arrows carry the data that must be exact.</figcaption>
+<figcaption>Solid boxes are built and tested on one PC. Dashed boxes are only written down: the Cloudflare tunnel is configured but never switched on, and nothing exists in AWS. Alerts were tested against a stand-in for Discord. The blue arrows carry the data that must be exact.</figcaption>
 </figure>
 
 <div class="flows">
@@ -145,12 +149,12 @@ th{font-weight:600}
 <h2>What the tests showed</h2>
 <div class="scroll">
 <table>
-<tr><th>Test</th><th>Simulated load</th><th>Target</th><th>Result, two runs</th></tr>
+<tr><th>Test</th><th>Simulated load</th><th>Target</th><th>Result, two runs unless noted</th></tr>
 <tr><td>Normal</td><td>1,000 online, 170 requests/sec, 3 servers</td><td>95% under 300 ms, under 0.1% errors</td><td>95% within 6 ms, 0.01% errors at most</td></tr>
-<tr><td>Sunday spike</td><td>5,000 online, 830 requests/sec, 2 servers</td><td>Stays up and recovers</td><td>95% within 5 ms, 0.01% errors</td></tr>
+<tr><td>Sunday spike</td><td>5,000 online, 830 requests/sec, 2 servers</td><td>Stays up and recovers</td><td>95% within 5 ms, 0.01% errors. Worst of seven runs: 21 ms, 0.19%</td></tr>
 <tr><td>Same spike, a server killed</td><td>3 servers, one killed halfway</td><td>Stays up</td><td>0.01% errors</td></tr>
 <tr><td>Same spike, Redis killed</td><td>3 servers, Redis gone for 15 seconds</td><td>Stays up</td><td>0.01% errors</td></tr>
-<tr><td>Waiver night</td><td>29,880 claims, one of two workers killed</td><td>Done in 60 seconds, no duplicates</td><td>4.6 seconds at most, none lost or duplicated</td></tr>
+<tr><td>Waiver night</td><td>29,880 claims, one of two workers killed</td><td>Done in 60 seconds, no duplicates</td><td>5.2 seconds at most (four runs), none lost or duplicated</td></tr>
 <tr><td>Draft night</td><td>100 drafts, 1,200 live connections</td><td>95% of picks delivered within 200 ms</td><td>95% within 4 ms of being saved</td></tr>
 </table>
 </div>

@@ -11,7 +11,8 @@ Target: 10,000 users in 830 leagues, shown on one PC. Nothing is deployed; the A
 | Workers (`ROLE=worker`) | waivers, autopicks, NFL data | another worker finishes the job |
 | Postgres | the only source of truth | the app answers 503 until it is back; nothing is half-saved |
 | Redis | shared cache, rate limits, job queue, live-draft messages. Everything in it can be rebuilt | the app keeps working: memory cache, per-server limits, workers read due jobs from Postgres, browsers poll |
-| Prometheus and Grafana | measurements | no effect on the app |
+| Nightly backup | dumps Postgres at 02:00 UTC, restores the copy into a scratch database, compares the row counts of six main tables, keeps 7 | an alert, except when its container is gone (see below) |
+| Prometheus, Grafana, Alertmanager | measurements, dashboards, six alerts to Discord | no effect on the app |
 
 `ROLE` defaults to `all` (one process does everything, no Redis, embedded Postgres). That is still how `npm start` works.
 
@@ -30,6 +31,10 @@ Target: 10,000 users in 830 leagues, shown on one PC. Nothing is deployed; the A
 **Live drafts:** WebSocket at `/ws`, signed in by the session cookie with an `Origin` check. Each draft change has a number (the draft revision). A browser that sees a gap reloads from Postgres. Channel `pb:draft:<league>`.
 
 **Metrics:** names live in `backend/metrics.mjs`. No user, league or raw address in a label.
+
+**Logs:** one JSON line per event from `backend/log.mjs`; NGINX logs only failures. NGINX gives each request an ID, the app returns it as `X-Request-ID`, and a job saves the ID of the request that caused it, so one search follows a problem from the load balancer to a worker. A logged error has its code and file position, never its message, because messages can hold private data.
+
+**Alerts:** rules and their tests are in `prototype/infra/monitoring/`. The Discord address lives in a Git-ignored file. "Backup failed" stays open until a backup works.
 
 ## Results
 
@@ -56,14 +61,15 @@ Full tables, limits and how to repeat them: [load/README.md](../prototype/load/R
 
 ## What is not proven
 
-Nothing has run in AWS or been opened to the internet. The Terraform was checked offline with a stand-in for AWS. Real people, real internet delay, hours-long load and losing the whole PC are untested. The helper was tested with a fake AI program only.
+Nothing has run in AWS or been opened to the internet. The Terraform was checked offline with a stand-in for AWS. Real people, real internet delay and losing the whole PC are untested. Backups sit on the same PC as the database, so they cover mistakes and corruption, not a lost disk. Alerts were tested against a stand-in for Discord, and nothing yet notices if the backup container itself is gone. The helper was tested with a fake AI program only.
 
 ## Resume wording that matches the evidence
 
-- Scaled a fantasy football platform (Node.js, PostgreSQL, Redis, NGINX) from one server failing 57% of an 830 requests/s game-day spike to a load-balanced cluster serving it at p95 5 ms with 0.01% errors, in k6 tests simulating 5,000 concurrent users.
-- Built a fault-tolerant waiver queue (BullMQ, PostgreSQL advisory locks, idempotent jobs) that settled 29,880 claims across 830 leagues in under 5 seconds with a worker killed mid-run, with no lost or duplicate awards.
+- Scaled a fantasy football platform (Node.js, PostgreSQL, Redis, NGINX) from one server failing 57% of an 830 requests/s game-day spike to a load-balanced cluster serving it at a typical p95 of 5 ms with under 0.2% errors, in k6 tests simulating 5,000 concurrent users.
+- Built a fault-tolerant waiver queue (BullMQ, PostgreSQL advisory locks, idempotent jobs) that settled 29,880 claims across 830 leagues in about 5 seconds with a worker killed mid-run, with no lost or duplicate awards.
 - Delivered live draft picks to 1,200 WebSocket connections across 3 servers through Redis pub/sub, p95 under 5 ms from save to delivery.
 - Found through load testing that load-balancer retries turned a 22% overload into a 94% outage, and that oversized connection pools made four servers slower than two; fixed both.
-- Containerized with Docker and Kubernetes (rolling restarts with no failed requests, autoscaling from 3 to 6 servers), added Prometheus and Grafana, and wrote and validated Terraform for AWS (EKS, RDS, ElastiCache).
+- Containerized with Docker and Kubernetes (rolling restarts with no failed requests, autoscaling from 3 to 6 servers), added Prometheus and Grafana with tested alerts, and wrote and validated Terraform for AWS (EKS, RDS, ElastiCache).
+- Added nightly PostgreSQL backups that restore and check themselves, and request IDs that trace a failure from load balancer to background worker.
 
 Say "simulated" or "load-tested", and "wrote and validated" for AWS. Do not say "deployed" or "10,000 users" without "seeded" or "simulated".

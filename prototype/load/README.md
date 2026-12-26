@@ -24,7 +24,11 @@ are not the limit.
 | Waivers, nothing killed (one run) | same | | 2.0 s |
 | Live drafts | 100 drafts, 1,200 connections | 95% of picks within 200 ms | p95 3 / 4 ms after the save; saving a pick itself p95 127 ms (run 1) |
 
-- The killed worker died with 233 and 421 of 830 leagues done. No claim was lost, no player awarded twice, no budget
+- Repeated on the final code (`f9f2abe`, 4 connections each, request logs on). Sunday with 2 servers, five runs: three
+  matched the table (p95 5 ms, 0.01-0.02%). The first two had one short burst of refusals (p95 21 / 16 ms, 0.15 / 0.19%)
+  that did not come back; other programs on the PC are the likely cause, not proven. Waivers with a worker killed after
+  347 and 353 leagues: settled 4.3 / 5.2 s after the deadline, nothing lost or duplicated.
+- In the first two runs, the killed worker died with 233 and 421 of 830 leagues done. No claim was lost, no player awarded twice, no budget
   went negative. `npm run check:crash -- 830` also killed Redis and cut Postgres mid-run and compared every award with
   an undisturbed run: identical, settled in 4.4 s and 6.2 s.
 - About 0.5% of requests on waiver night are 400s: managers saving a lineup with a player the waivers just took.
