@@ -26,7 +26,7 @@ const SEASON_RULES = {
   weights: PPR,
   tiebreak: 'Record, points for, fewer points against, stable team ID',
   playoffTie: 'Higher regular-season seed wins',
-  data: 'Manager-imported completed stat batches; not a live feed',
+  data: 'Final NFL stats shared by every league, or a manager import; not a live feed',
 };
 function lru(limit) {
   const map = new Map();
@@ -158,7 +158,7 @@ export function createLeagueEngine(db, h) {
     notifyEach(id, kind, owners.map((owner) => ({ owner, detail })));
   const canDrop = async (id, player) =>
     !await one(
-      'SELECT 1 FROM lineups x JOIN league_weeks w ON x.league=w.league AND x.week=w.week WHERE x.league=? AND x.player=? AND w.locks_at>?',
+      'SELECT 1 FROM lineups x JOIN league_locks w ON x.league=w.league AND x.week=w.week WHERE x.league=? AND x.player=? AND w.locks_at>?',
       id,
       player,
       Date.now(),
@@ -201,7 +201,7 @@ export function createLeagueEngine(db, h) {
     const started = new Set(
       (
         await all(
-          'SELECT x.player FROM lineups x JOIN league_weeks w ON x.league=w.league AND x.week=w.week WHERE x.league=? AND w.locks_at>?',
+          'SELECT x.player FROM lineups x JOIN league_locks w ON x.league=w.league AND x.week=w.week WHERE x.league=? AND w.locks_at>?',
           id,
           Date.now(),
         )
@@ -375,11 +375,11 @@ export function createLeagueEngine(db, h) {
       s.league AS s_league,s.year,s.weeks,s.teams,s.playoffs,s.archived,
       CASE WHEN ${memberGuard}s.league IS NOT NULL THEN coalesce((
         SELECT json_agg(json_build_object('id',i.id,'league',i.league,'week',i.week,'provider',i.provider,'as_of',i.as_of,'version',i.version,'created',i.created))
-        FROM active_stats ac JOIN stat_imports i ON i.id=ac.import_id WHERE ac.league=l.id
+        FROM league_stats ac JOIN stat_imports i ON i.id=ac.import_id WHERE ac.league=l.id
       ),'[]'::json) END AS imports,
       CASE WHEN ${memberGuard}s.league IS NOT NULL THEN coalesce((
         SELECT json_agg(json_build_object('week',week,'locks_at',locks_at))
-        FROM league_weeks WHERE league=l.id
+        FROM league_locks WHERE league=l.id
       ),'[]'::json) END AS locks,
       CASE WHEN ${memberGuard}s.league IS NOT NULL THEN coalesce((
         SELECT json_agg(json_build_object('week',week,'owner',owner,'player',player))
@@ -463,17 +463,22 @@ export function createLeagueEngine(db, h) {
       else missing.push(imp.id);
     }
     if (missing.length) {
-      const rows = await all('SELECT id,rows FROM stat_imports WHERE id=ANY(?::text[])', missing);
+      const rows = await all('SELECT id,league,rows FROM stat_imports WHERE id=ANY(?::text[])', missing);
       for (const r of rows) {
-        const stats = JSON.parse(r.rows);
+        const batch = JSON.parse(r.rows);
+        // Shared batches list players who did not play separately: they score zero and have no stat line.
+        const stats = r.league === null ? batch.players : batch;
         const scores = Object.create(null);
+        if (r.league === null) for (const player of batch.dnp) scores[player] = 0;
+        const scored = Object.create(null);
         for (const [player, st] of Object.entries(stats)) {
-          scores[player] = scoreStats(st, index.position(player));
+          scores[player] = scored[player] = scoreStats(st, index.position(player));
         }
         const entry = {
           scores,
+          shared: r.league === null,
           statsJson: JSON.stringify(stats),
-          scoresJson: JSON.stringify(scores),
+          scoresJson: JSON.stringify(scored),
         };
         statCache.set(r.id, entry);
         entries.set(r.id, entry);
@@ -647,7 +652,8 @@ export function createLeagueEngine(db, h) {
     for (let i = 0; i < lockedImports.length; i++) {
       const imp = lockedImports[i];
       const entry = entries.get(imp.id);
-      if (!entry) continue;
+      // Every league would repeat the same shared week, so the page fetches it once from /api/stats/:id.
+      if (!entry || entry.shared) continue;
       const prefix = (statsParts ? ',' : '') + '"' + imp.week + '":';
       statsParts += prefix + entry.statsJson;
       scoresParts += prefix + entry.scoresJson;
@@ -671,6 +677,20 @@ export function createLeagueEngine(db, h) {
       send(200, JSON.parse(fullJson));
     }
     return true;
+  }
+
+  /** One shared week's stat lines and points. The id names exact content, so browsers may keep it. */
+  async function sendSharedStats(id, send) {
+    let entry = statCache.get(id);
+    if (!entry) {
+      const row = await one('SELECT id FROM stat_imports WHERE id=? AND league IS NULL', id);
+      if (row) entry = (await loadStatEntries([row])).get(id);
+    }
+    if (!entry?.shared) fail(404, 'Stats not found');
+    entry.json ??= `{"playerStats":${entry.statsJson},"playerScores":${entry.scoresJson}}`;
+    entry.gzip ??= await gzipAsync(entry.json);
+    send.cacheControl = 'private, max-age=31536000, immutable';
+    send.raw(200, entry.json, entry.gzip);
   }
 
   async function sendSeason({ id, user, send }) {
@@ -1056,6 +1076,14 @@ export function createLeagueEngine(db, h) {
     await audit(user.id, 'stats.rollback', { league: id, import: batch.id });
   }
 
+  /** Keeps the exact shared stats that decided a result, so later corrections cannot change it. */
+  const pinStats = (id, throughWeek) =>
+    run(
+      'INSERT INTO active_stats SELECT league,week,import_id FROM league_stats WHERE league=? AND week<=? ON CONFLICT DO NOTHING',
+      id,
+      throughWeek,
+    );
+
   async function setPlayoffs({ id, user, manager, payload }) {
     manager();
     const view = await seasonView(id, { includeStats: false });
@@ -1081,6 +1109,7 @@ export function createLeagueEngine(db, h) {
         seeds[i].owner,
         seeds[n - 1 - i].owner,
       );
+    await pinStats(id, view.weeks);
     await run('UPDATE seasons SET playoffs=? WHERE league=?', n, id);
     await audit(user.id, 'playoffs.seed', { league: id, teams: n });
   }
@@ -1115,6 +1144,7 @@ export function createLeagueEngine(db, h) {
       winner(semis[0]),
       winner(semis[1]),
     );
+    await pinStats(id, v.weeks + 1);
     await audit(user.id, 'playoffs.advance', { league: id });
   }
 
@@ -1142,6 +1172,7 @@ export function createLeagueEngine(db, h) {
     );
     if (view.schedule.some((g) => g.homeScore === null || g.awayScore === null))
       fail(409, 'Complete every matchup before archiving', 'CONFLICT');
+    await pinStats(id, 18);
     await run('UPDATE seasons SET archived=1 WHERE league=?', id);
     await audit(user.id, 'season.archive', { league: id });
   }
@@ -1385,5 +1416,5 @@ export function createLeagueEngine(db, h) {
     send(response?.status ?? 200, response?.result ?? { ok: true });
     return true;
   }
-  return { handle, fastRead, tick, noDraft, pendingAllowed, notify, seasonView };
+  return { handle, fastRead, sendSharedStats, tick, noDraft, pendingAllowed, notify, seasonView };
 }

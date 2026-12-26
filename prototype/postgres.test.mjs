@@ -5,6 +5,8 @@ import http from 'node:http';
 import {createApi} from './backend/api.mjs';
 import {openDatabase} from './backend/db.mjs';
 import {createCatalogIndex} from './backend/catalog-index.mjs';
+import {steps} from './backend/migrations.mjs';
+const STEPS=steps.length;
 
 const adminUrl=process.env.TEST_DATABASE_URL;
 if(!adminUrl)throw Error('Set TEST_DATABASE_URL to a throwaway Postgres server');
@@ -15,7 +17,7 @@ const pools=[],servers=[],POOL=4;
 try{
  await assert.rejects(openDatabase(url.href),/npm run migrate/,'an app server refuses a database that is not migrated');
  const twins=await Promise.all([1,2].map(()=>openDatabase(url.href,{max:1,migrations:'apply'})));
- assert.equal((await twins[0].one('SELECT count(*) n FROM schema_migrations')).n,1,'two deploy jobs apply each step once');
+ assert.deepEqual(await twins[0].one('SELECT count(*) n,max(version) last FROM schema_migrations'),{n:STEPS,last:STEPS},'two deploy jobs apply each step once');
  await Promise.all(twins.map(d=>d.close()));
 
  // Enough players for a full draft and separate free agents.

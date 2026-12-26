@@ -33,7 +33,7 @@ export function createLeagueWorkspace(
     return n;
   };
   const unlocked = async (league, week) => {
-    const w = await one('SELECT locks_at FROM league_weeks WHERE league=? AND week=?', league, week);
+    const w = await one('SELECT locks_at FROM league_locks WHERE league=? AND week=?', league, week);
     if (!w) fail(409, 'Manager must set an explicit week lock before saving lineups');
     if (w.locks_at <= Date.now()) fail(409, 'This week is locked', 'CONFLICT_LOCKED');
   };
@@ -46,7 +46,7 @@ export function createLeagueWorkspace(
   const movable = async (league, players) => {
     if (!players.length) return;
     for (const row of await all(
-      'SELECT x.player FROM lineups x JOIN league_weeks w ON w.league=x.league AND w.week=x.week WHERE x.league=? AND w.locks_at>?',
+      'SELECT x.player FROM lineups x JOIN league_locks w ON w.league=x.league AND w.week=x.week WHERE x.league=? AND w.locks_at>?',
       league,
       Date.now(),
     ))
@@ -75,7 +75,7 @@ export function createLeagueWorkspace(
   const validOwner = (value) =>
     typeof value === 'string' && value.trim() && value !== 'league-worker' ? value : null;
   const workspaceFieldsSql = `
-        CASE WHEN sc._member THEN (SELECT locks_at FROM league_weeks WHERE league=sc.league_id AND week=?) END AS lock,
+        CASE WHEN sc._member THEN (SELECT locks_at FROM league_locks WHERE league=sc.league_id AND week=?) END AS lock,
         CASE WHEN sc._member THEN coalesce((
           SELECT json_agg(mv ORDER BY mv.id DESC) FROM (
             SELECT a.id,a.actor,a.action,a.detail,a.created,
@@ -465,6 +465,8 @@ export function createLeagueWorkspace(
       fail(400, 'Choose a future lock time with a timezone');
     if (await one('SELECT 1 FROM league_weeks WHERE league=? AND week=?', league, week))
       fail(409, 'Existing lock times are immutable');
+    const shared = await one('SELECT n.locks_at FROM nfl_weeks n JOIN seasons s ON s.year=n.season WHERE s.league=? AND n.week=? AND n.locks_at>s.created', league, week);
+    if (shared?.locks_at <= now) fail(409, 'This NFL week has already started', 'CONFLICT_LOCKED');
     await run('INSERT INTO league_weeks VALUES(?,?,?)', league, week, time);
     await audit(user.id, 'lineup.lock-set', { league, week, time });
   }
@@ -472,7 +474,7 @@ export function createLeagueWorkspace(
   async function saveLineup({ league, user, payload }) {
     const week = weekNumber(payload.week);
     const state = await one(
-      `SELECT (SELECT locks_at FROM league_weeks WHERE league=? AND week=?) AS locks_at,
+      `SELECT (SELECT locks_at FROM league_locks WHERE league=? AND week=?) AS locks_at,
         (SELECT config FROM league_formats WHERE league=?) AS format_config,
         coalesce((
           SELECT json_agg(json_build_object('player',player,'slot',slot) ORDER BY player)

@@ -48,7 +48,7 @@ export async function planActions(db,user,league,actions,{now=()=>Date.now()}={}
  const mine=context.roster;
  const {rosterSize}=leagueLimits({format:context});
  // League rule: a player in any open week's lineup must be benched before a drop or trade.
- const started=new Set((await all('SELECT x.player FROM lineups x JOIN league_weeks w ON w.league=x.league AND w.week=x.week WHERE x.league=? AND w.locks_at>?',leagueId,now())).map(r=>r.player));
+ const started=new Set((await all('SELECT x.player FROM lineups x JOIN league_locks w ON w.league=x.league AND w.week=x.week WHERE x.league=? AND w.locks_at>?',leagueId,now())).map(r=>r.player));
  const startedNames=list=>list.filter(p=>started.has(p.id)).map(p=>p.name);
 
  let lineupRows=await all('SELECT player,slot FROM lineups WHERE league=? AND owner=? AND week=? ORDER BY player',leagueId,user.id,week);

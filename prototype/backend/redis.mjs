@@ -1,0 +1,43 @@
+import Redis from 'ioredis';
+
+// Redis is optional and never the source of truth. Without REDIS_URL, or while it is down, the app
+// keeps working from memory and Postgres; callers must treat every failure here as "no answer".
+//
+// createRedis(url) -> null when no url is given, otherwise:
+//   client        commands fail at once while disconnected, and after 250 ms when Redis hangs
+//   ok()          is the command connection usable right now?
+//   subscriber()  a separate connection for pub/sub; it resubscribes by itself after an outage
+//   queue()       a connection for BullMQ, whose blocking reads must be allowed to wait
+//   close()       closes every connection opened here
+export const PREFIX = 'pb:';
+
+export function createRedis(url = process.env.REDIS_URL, { commandTimeout = 250 } = {}) {
+  if (!url) return null;
+  const open = new Set();
+  let reported = 0;
+  const connect = (options) => {
+    const connection = new Redis(url, {
+      connectTimeout: 2000,
+      retryStrategy: (attempt) => Math.min(attempt * 200, 2000),
+      ...options,
+    });
+    connection.on('error', (error) => {
+      if (Date.now() - reported < 30000) return;
+      reported = Date.now();
+      console.error('Redis unavailable:', error.code || error.name);
+    });
+    open.add(connection);
+    return connection;
+  };
+  const client = connect({ commandTimeout, enableOfflineQueue: false, maxRetriesPerRequest: 0 });
+  return {
+    client,
+    ok: () => client.status === 'ready',
+    subscriber: () => connect({ maxRetriesPerRequest: null }),
+    queue: () => connect({ maxRetriesPerRequest: null }),
+    close: () => {
+      for (const connection of open) connection.disconnect();
+      open.clear();
+    },
+  };
+}

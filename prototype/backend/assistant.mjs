@@ -345,7 +345,8 @@ export function createAssistant(
   db,
   {
     invoke,
-    readSnapshot = async () =>
+    /** The saved forecast to answer from. The archived file is the only one with Sleeper reference points. */
+    readSnapshot = async (source) =>
       JSON.parse(await readFile(dataPath('projection-snapshot.json'), 'utf8')),
     getConfig = assistantConfig,
     readTrending = getTrending,
@@ -516,7 +517,7 @@ export function createAssistant(
         !await db.one('SELECT 1 FROM members WHERE league_id=? AND user_id=?', String(payload.leagueId), user.id)
       )
         fail(404, 'League not found');
-      const snapshot = await readSnapshot();
+      const snapshot = await readSnapshot(source);
       const native = await assistantTools(db, user, payload, snapshot),
         leagueContext = native.context;
       const pool = [
@@ -537,7 +538,7 @@ export function createAssistant(
           season: snapshot.season,
           week: snapshot.week,
           issuedAt: snapshot.issuedAt,
-          archived: true,
+          archived: snapshot.archived !== false,
         },
         ...extra,
       });
@@ -724,7 +725,7 @@ export function createAssistant(
             compared.map((p) => ({ label: shortName(p.name), a: p.playbook, b: p.sleeper })),
             {
               title: 'Saved weekly projections',
-              context: `PPR · saved ${snapshot.season} week ${snapshot.week} · archived, not live`,
+              context: `PPR · saved ${snapshot.season} week ${snapshot.week} ${snapshot.archived === false ? '' : ' · archived, not live'}`,
             },
           );
         if ((task === 'roster' || task === 'manage') && leagueContext) {
@@ -923,7 +924,7 @@ export function createAssistant(
           season: snapshot.season,
           week: snapshot.week,
           issuedAt: snapshot.issuedAt,
-          archived: true,
+          archived: snapshot.archived !== false,
         },
         tokens: await budget.usage(user.id, config),
       };

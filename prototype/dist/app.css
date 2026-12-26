@@ -1005,6 +1005,7 @@ html.in-frame .brand-reveal,html[data-motion="off"] .brand-reveal{display:none!i
 .player-avatar{width:32px;height:32px;flex:none;border-radius:50%;object-fit:cover;background:var(--soft);overflow:hidden}
 .player-avatar img{width:100%;height:100%;object-fit:cover}
 .saved-points{font:600 14px var(--mono);font-variant-numeric:tabular-nums;text-align:right}
+.saved-points small{display:block;font:400 12px var(--sans,inherit);color:var(--muted)}
 .saved-row-action{min-height:40px}
 .saved-actions,.team-quicklinks{display:flex;flex-wrap:wrap;gap:8px}
 .saved-filterbar{display:grid;grid-template-columns:minmax(0,2fr) repeat(auto-fit,minmax(140px,1fr));gap:10px;align-items:end;margin-bottom:12px}

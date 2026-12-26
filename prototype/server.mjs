@@ -29,6 +29,10 @@ const transitionServer=event=>{const to=SERVER[serverState]?.[event];if(!to)retu
 function tick(){if(serverState!=='running')return;working??=api.tick().catch(e=>console.error('League worker failed:',e.code||e.name)).finally(()=>{working=null});}
 tick();
 const worker=setInterval(tick,1000);worker.unref();
+let refreshing=null;
+const refreshNfl=()=>{if(serverState==='running')refreshing??=api.refreshNfl().catch(e=>console.error('NFL data refresh:',e.message)).finally(()=>{refreshing=null});};
+const nflWorker=process.env.AUTO_STATS==='false'?null:setInterval(refreshNfl,60000).unref();
+if(nflWorker)refreshNfl();
 const stopHeartbeat=startHeartbeatTransport({url:process.env.FALLBACK_COORDINATOR_URL,token:process.env.FALLBACK_INGEST_TOKEN});
 const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.json':'application/json'};
 const inFlight=new Set();
@@ -51,11 +55,11 @@ server.requestTimeout=15000;server.headersTimeout=10000;server.listen(port,host,
 
 function shutdown(){
  if(!transitionServer('stop'))return;
- clearInterval(worker);
+ clearInterval(worker);clearInterval(nflWorker);
  stopHeartbeat();
  setTimeout(()=>process.exit(1),14000).unref();
  server.close(async()=>{
-  await Promise.allSettled([...inFlight,working]);
+  await Promise.allSettled([...inFlight,working,refreshing]);
   try{await db.close()}
   catch(error){console.error('Database close failed',error.code);process.exitCode=1}
   finally{transitionServer('close')}

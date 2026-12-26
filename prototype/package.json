@@ -7,7 +7,7 @@
     "start": "node server.mjs",
     "build": "node scripts/build-charts.mjs",
     "check": "node --check dist/app.js && node --check server.mjs && node check.mjs",
-    "check:backend": "node assistant-formats.test.mjs && node model-readiness.test.mjs && node model-readiness-api.test.mjs && node prediction-inputs-api.test.mjs && node player-research.test.mjs && node player-research-api.test.mjs && node web-operations.test.mjs && node live-automation.test.mjs && node live-status.test.mjs && node live-estimate.test.mjs && node game-day-window.test.mjs && node league-format.test.mjs && node public-football-api.test.mjs && node sample-live.test.mjs && node api-contract.test.mjs && node worker.test.mjs && node migrations.test.mjs",
+    "check:backend": "node nfl-data.test.mjs && node assistant-formats.test.mjs && node model-readiness.test.mjs && node model-readiness-api.test.mjs && node prediction-inputs-api.test.mjs && node player-research.test.mjs && node player-research-api.test.mjs && node web-operations.test.mjs && node live-automation.test.mjs && node live-status.test.mjs && node live-estimate.test.mjs && node game-day-window.test.mjs && node league-format.test.mjs && node public-football-api.test.mjs && node sample-live.test.mjs && node api-contract.test.mjs && node worker.test.mjs && node migrations.test.mjs",
     "check:api": "node backend.test.mjs && node cached-source.test.mjs && node football-feed.test.mjs && node trending-api.test.mjs",
     "check:workspace": "node workspace.test.mjs",
     "check:engine": "node engine.test.mjs && node lifecycles.test.mjs",
@@ -16,14 +16,17 @@
     "check:ui": "node ui-render.test.mjs && node saved-fantasy.test.mjs && node logo-reveal.test.mjs && node stat-cards.test.mjs && node state-machine.test.mjs && node lineup-check.test.mjs",
     "check:assistant": "node assistant.test.mjs && node assistant-tools.test.mjs && node assistant-tracing.test.mjs && node assistant-secretary.test.mjs",
     "migrate": "node scripts/migrate.mjs",
+    "sync:nfl": "node scripts/sync-nfl-data.mjs",
     "import:sqlite": "node scripts/import-sqlite.mjs",
-    "check:postgres": "node postgres.test.mjs"
+    "check:postgres": "node postgres.test.mjs",
+    "check:redis": "node redis.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "0.6.4",
     "@langchain/core": "1.3.0",
     "@langchain/google": "0.2.12",
     "@number-flow/react": "0.6.2",
+    "@prometheus-io/client": "0.16.1",
     "@visx/curve": "4.0.0",
     "@visx/event": "4.0.0",
     "@visx/gradient": "4.0.0",
@@ -32,16 +35,19 @@
     "@visx/scale": "4.0.0",
     "@visx/shape": "4.0.0",
     "api-anything": "0.3.1",
+    "bullmq": "6.9.2",
     "clsx": "2.1.1",
     "d3-array": "3.2.4",
     "d3-shape": "3.2.0",
+    "ioredis": "6.2.0",
     "langsmith": "0.11.1",
     "motion": "14.6.0",
     "pg": "8.23.1",
     "playwright-core": "1.64.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "tailwind-merge": "3.7.0"
+    "tailwind-merge": "3.7.0",
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.1.0",

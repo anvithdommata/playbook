@@ -4,7 +4,7 @@
 // IDs sort by byte everywhere, matching JavaScript string order whatever the server's language is.
 const bytes = (sql) => sql.replace(/\bTEXT\b/g, 'TEXT COLLATE "C"');
 
-const steps = [
+export const steps = [
  db=>db.exec(bytes(`
  CREATE TABLE users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'USER' CHECK(role IN ('USER','ADMIN')),verified BIGINT NOT NULL DEFAULT 0,created BIGINT NOT NULL);
  CREATE TABLE sessions(hash TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id),expires BIGINT NOT NULL,created BIGINT,last_seen BIGINT);
@@ -73,6 +73,27 @@ const steps = [
  CREATE INDEX message_reports_league ON message_reports(league,id);
  CREATE INDEX waiver_runs_due ON waiver_runs(deadline);
  CREATE INDEX drafts_due ON drafts(due_at) WHERE due_at IS NOT NULL;
+ `)),
+ // Stats and forecasts shared by every league. A stat batch with no league belongs to all of them.
+ // A league uses its own import or lock time when it has one, otherwise the shared one.
+ // Weeks that kicked off before a league made its schedule stay with that league's manager.
+ db=>db.exec(bytes(`
+ ALTER TABLE seasons ADD COLUMN created BIGINT NOT NULL DEFAULT (extract(epoch FROM now())*1000)::bigint;
+ CREATE TABLE nfl_weeks(season BIGINT,week BIGINT,locks_at BIGINT NOT NULL,import_id TEXT REFERENCES stat_imports(id),PRIMARY KEY(season,week));
+ CREATE TABLE forecasts(id TEXT PRIMARY KEY,season BIGINT NOT NULL,week BIGINT NOT NULL,issued BIGINT NOT NULL,meta TEXT NOT NULL,players TEXT NOT NULL,imported BIGINT NOT NULL);
+ CREATE INDEX forecasts_newest ON forecasts(season,week,issued DESC);
+ CREATE VIEW league_stats AS
+  SELECT league,week,import_id FROM active_stats
+  UNION ALL
+  SELECT s.league,n.week,n.import_id FROM seasons s JOIN nfl_weeks n ON n.season=s.year
+  WHERE n.import_id IS NOT NULL AND n.locks_at>s.created AND s.archived=0
+   AND n.week<=s.weeks+CASE s.playoffs WHEN 4 THEN 2 WHEN 2 THEN 1 ELSE 0 END
+   AND NOT EXISTS(SELECT 1 FROM active_stats a WHERE a.league=s.league AND a.week=n.week);
+ CREATE VIEW league_locks AS
+  SELECT league,week,locks_at FROM league_weeks
+  UNION ALL
+  SELECT s.league,n.week,n.locks_at FROM seasons s JOIN nfl_weeks n ON n.season=s.year
+  WHERE n.locks_at>s.created AND NOT EXISTS(SELECT 1 FROM league_weeks w WHERE w.league=s.league AND w.week=n.week);
  `)),
 ];
 

@@ -96,7 +96,7 @@ async function renderPlatform(prefetchedSession=null){
   }else html=page==='lab'?await projections():['leagues','transactions','commish'].includes(page)?await leagues(page):page==='draft'?draftPage():page==='admin'?await admin():account();
   if(page==='account'&&!devPreviewAuth)html+=await accountSecurity(me,{devPreviewAuth});
   if(epoch!==pageEpoch||!root.isConnected)return;root.innerHTML=html;
-  const footer=document.querySelector('#source-footer');if(footer)footer.textContent=fantasy&&state.dataMode==='saved'||['leagues','commish'].includes(page)?'Saved league | manager-imported actual statistics | no live game feed':page==='account'?'Account and security settings':page==='admin'?'Platform administration':page==='lab'?'Saved projection snapshots | not a live feed':page==='draft'?'Saved league draft | server-authoritative picks':footer.textContent;
+  const footer=document.querySelector('#source-footer');if(footer)footer.textContent=fantasy&&state.dataMode==='saved'||['leagues','commish'].includes(page)?'Saved league | final NFL statistics after each week | no live game feed':page==='account'?'Account and security settings':page==='admin'?'Platform administration':page==='lab'?'Saved projection snapshots | not a live feed':page==='draft'?'Saved league draft | server-authoritative picks':footer.textContent;
   root.insertAdjacentHTML('afterbegin','<p id="platform-message" role="status"></p>');document.dispatchEvent(new Event('gridiron:platform-mounted'));
   if(pendingSectionTarget){
    const targetId=pendingSectionTarget;

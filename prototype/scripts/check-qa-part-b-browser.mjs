@@ -426,6 +426,7 @@ try {
       const body = await resp.json();
       body.archived = false;
       body.playoffs = 4;
+      body.phase = 'PLAYOFFS_SEMIS';
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     });
     await page.reload({ waitUntil: 'networkidle' });

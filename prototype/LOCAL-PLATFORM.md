@@ -40,6 +40,15 @@ Server settings: `PG_POOL_MAX` connections per app server (10), `PG_CONNECT_TIME
 
 Still on SQLite: the small live-feed request budget file, and the optional Yahoo collector, whose adapter in NFL Predictions reads the player list from the old `data/playbook.sqlite`.
 
+## Shared NFL data
+
+One import serves every league. The app checks once a minute for finished NFL weeks and for a newer Playbook forecast.
+
+- **Results:** Sleeper's public weekly stats, saved once per week and version. A week is only taken when every game is final and its points agree with our scoring rules. Leagues use them automatically for weeks that kick off after the league's season was created. A manager's own import for a week always wins, and results are pinned when playoffs are seeded or a season is archived.
+- **Forecasts:** read from the model's exported folder (`FORECAST_DIR`), never recomputed here. The model version, issue time and range are shown with every number.
+- `npm run sync:nfl -- stats SEASON FROM [TO]` or `npm run sync:nfl -- forecast FOLDER` does the same by hand.
+- `AUTO_STATS=false` turns the automatic check off.
+
 ## Container and Kubernetes scaffolds
 
 `docker compose config --quiet` validates the Compose document. Set `POSTGRES_PASSWORD` in `prototype/.env` (ignored by Git), then `docker compose up --build` runs Postgres, a one-time schema job, one Node instance and a local NGINX reverse proxy bound to 127.0.0.1. Nothing is deployed. Data from an older Compose setup is imported with `docker compose run --rm playbook node scripts/import-sqlite.mjs /app/data/playbook.sqlite`.

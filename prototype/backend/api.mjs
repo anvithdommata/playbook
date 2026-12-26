@@ -13,6 +13,7 @@ import { createIdentity } from './identity.mjs';
 import { createCatalogIndex } from './catalog-index.mjs';
 import { createPlayerCatalog } from './player-catalog.mjs';
 import { leagueLimits } from './league-format.mjs';
+import { createNflData } from './nfl-data.mjs';
 import { createLeagueEngine } from './league-engine.mjs';
 import { createLeagueWorkspace } from './league-workspace.mjs';
 import { createAssistant } from './assistant.mjs';
@@ -53,6 +54,7 @@ for (const route of [
   'assistant/status',
   'assistant/providers',
   'projections',
+  'forecast',
 ]) {
   methods.set('/api/' + route, 'GET');
 }
@@ -89,6 +91,7 @@ for (const route of [
   methods.set('/api/' + route, 'GET, POST');
 }
 const playerResearchRoute = /^\/api\/players\/([a-zA-Z0-9_-]{1,64})\/research$/;
+const sharedStatsRoute = /^\/api\/stats\/(nfl-[0-9a-f-]{10,40})$/;
 const leagueActionRoute = /^\/api\/leagues\/[^/]+\/([^/]+)$/;
 const cookieSessionRe = /(?:^|;\s*)pb_session=([a-f0-9]+)/;
 const leagueGetActions = new Set(['draft-state', 'season', 'season-export', 'reports', 'workspace']);
@@ -134,7 +137,7 @@ const noSessionRoutes = new Set([
 ]);
 function allowedMethods(route, preview) {
   if (preview && route === '/api/auth/dev-switch') return 'POST';
-  if (playerResearchRoute.test(route)) return 'GET';
+  if (playerResearchRoute.test(route) || sharedStatsRoute.test(route)) return 'GET';
   const action = leagueActionRoute.exec(route)?.[1];
   if (action) {
     if (leagueGetActions.has(action)) return 'GET';
@@ -188,6 +191,7 @@ export async function createApi(
     trendingFeed = getTrending,
     modelReadinessReader = readModelReadiness,
     playerResearch,
+    nflData,
     assistantOptions = {},
   } = {},
 ) {
@@ -224,8 +228,14 @@ export async function createApi(
       }),
     );
   };
+  const nfl = nflData || createNflData(db);
   const assistant = createAssistant(db, {
-    readResearch, cliProviders: createCliProviders(), ...assistantOptions,
+    readResearch, cliProviders: createCliProviders(),
+    // The model's current forecast when one is imported, otherwise the archived example.
+    readSnapshot: async (source) =>
+      (source !== 'sleeper' && await nfl.snapshot()) ||
+      JSON.parse(await readFile(dataPath('projection-snapshot.json'), 'utf8')),
+    ...assistantOptions,
   });
   const idleMs = Number(process.env.SESSION_IDLE_MS || 7200000);
   if (!Number.isSafeInteger(idleMs) || idleMs <= 0) throw Error('Invalid SESSION_IDLE_MS');
@@ -683,6 +693,14 @@ export async function createApi(
     }
   }
 
+  async function getForecast({ url, send }) {
+    const { season, week } = await slate(url.searchParams);
+    const found = await nfl.forecast(season, week);
+    if (!found) return send(200, null);
+    found.gzip ??= await gzipAsync(found.json);
+    return send.raw(200, found.json, found.gzip);
+  }
+
   async function listLeagues({ user, send }) {
     return send(
       200,
@@ -763,6 +781,7 @@ export async function createApi(
     ['POST /api/assistant/providers/refresh', refreshProviders],
     ['POST /api/assistant', askAssistant],
     ['GET /api/projections', getProjections],
+    ['GET /api/forecast', getForecast],
     ['GET /api/leagues', listLeagues],
     ['POST /api/leagues', createLeague],
     ['POST /api/leagues/join', joinLeague],
@@ -876,7 +895,7 @@ export async function createApi(
     const writePayload = (code, payload, precompressed) => {
       if (sent || res.destroyed || res.writableEnded) return;
       sent = true;
-      const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+      const headers = { 'Content-Type': 'application/json', 'Cache-Control': (code === 200 && send.cacheControl) || 'no-store' };
       if (code === 413) {
         headers.Connection = 'close';
         headers['Content-Length'] = Buffer.byteLength(payload);
@@ -1049,6 +1068,8 @@ export async function createApi(
         !await one('SELECT 1 FROM mfa WHERE owner=? AND enabled=1', user.id)
       )
         fail(403, 'ADMIN MFA enrollment required', 'ADMIN_MFA_REQUIRED');
+      const sharedStats = sharedStatsRoute.exec(route);
+      if (sharedStats) return await engine.sendSharedStats(sharedStats[1], send);
       const accountHandler = accountRoutes.get(key);
       if (accountHandler) return await accountHandler(request);
       if (await catalog.handle({ route, method, user, body: () => body(req, route), send })) return;
@@ -1090,6 +1111,8 @@ export async function createApi(
       lastTickAt = Date.now();
     }
   }
+  /** Fetches finished NFL stats and the newest model forecast. Kept apart from league work: it waits on other sites. */
+  api.refreshNfl = () => nfl.refresh();
   /** Runs due league work. A call made while one is running waits for that one. */
   api.tick = () =>
     (ticking ??= runTick().finally(() => {

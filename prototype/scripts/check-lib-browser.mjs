@@ -38,6 +38,7 @@ export async function startApp() {
       HOST: '127.0.0.1',
       DATABASE_PATH: path.join(dir, 'postgres'),
       NODE_NO_WARNINGS: '1',
+      AUTO_STATS: 'false',
       PLAYBOOK_DEV_PREVIEW_AUTH: process.env.PLAYBOOK_DEV_PREVIEW_AUTH ?? 'false',
     },
     stdio: ['ignore', 'pipe', 'pipe'],

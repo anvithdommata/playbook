@@ -6,7 +6,7 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --chown=node:node server.mjs ./
 COPY --chown=node:node backend ./backend
 COPY --chown=node:node dist ./dist
-COPY --chown=node:node scripts/migrate.mjs scripts/import-sqlite.mjs ./scripts/
+COPY --chown=node:node scripts/migrate.mjs scripts/import-sqlite.mjs scripts/sync-nfl-data.mjs ./scripts/
 RUN mkdir /app/data && chown node:node /app/data
 USER node
 EXPOSE 4173
