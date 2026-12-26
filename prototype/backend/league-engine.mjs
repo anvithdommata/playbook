@@ -121,13 +121,14 @@ export function createLeagueEngine(db, h) {
     const r = await one('SELECT state FROM drafts WHERE league=?', id);
     return r ? JSON.parse(r.state) : null;
   };
-  const saveDraft = async (id, d) => {
+  const saveDraft = async (id, d, picked = false) => {
     d.revision++;
     await run(
       'INSERT INTO drafts VALUES(?,?) ON CONFLICT(league) DO UPDATE SET state=excluded.state',
       id,
       JSON.stringify(d),
     );
+    if (h.publishDraft) db.afterCommit(() => h.publishDraft(id, d, picked));
   };
   const activeDraft = async (id) => !['NONE', 'COMPLETE'].includes(draftPhase(await getDraft(id)));
   const noDraft = async (id) => {
@@ -290,7 +291,7 @@ export function createLeagueEngine(db, h) {
     const done = d.picks.length === d.rounds * d.teams.length;
     d.status = next(DRAFT, d.status, done ? 'finish' : 'pick');
     d.deadline = done ? null : Date.now() + d.clock * 1000;
-    await saveDraft(id, d);
+    await saveDraft(id, d, true);
     await notify([owner], id, 'draft.pick', { player, automatic });
     await audit(automatic ? 'league-worker' : owner, 'draft.pick', {
       league: id,

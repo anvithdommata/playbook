@@ -161,16 +161,24 @@ export async function openDatabase(
      * Queries made inside `work` use this transaction. `lock` makes transactions with the same
      * name take turns, so a rule checked inside stays true until commit. Different names run at once.
      */
+    afterCommit(callback) {
+      active.getStore().callbacks.push(callback);
+    },
     async transaction(work, lock) {
       if (active.getStore()) throw Error('Transactions cannot be nested');
       for (let attempt = 1; ; attempt++) {
         try {
-          return await driver.begin((client) =>
-            active.run(client, async () => {
+          const callbacks = [];
+          const result = await driver.begin((client) =>
+            active.run({ ...client, callbacks }, async () => {
               if (lock) await db.one('SELECT pg_advisory_xact_lock(hashtextextended(?,0))', lock);
               return work();
             }),
           );
+          // A failed notification must never retry a committed transaction.
+          for (const callback of callbacks) Promise.resolve().then(callback).catch(error =>
+            console.error('After commit:', error.name));
+          return result;
         } catch (error) {
           if (error.code !== '40P01' || attempt === 3) throw translate(error);
         }

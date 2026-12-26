@@ -1,3 +1,4 @@
+import { createLiveDrafts } from './live-drafts.mjs';
 import { createRateLimit } from './rate-limit.mjs';
 import { dataPath } from './data-path.mjs';
 import { readLiveStatus } from './live-status.mjs';
@@ -266,7 +267,8 @@ export async function createApi(
     pendingAllowed: (id) => engine.pendingAllowed(id),
     notify: (...args) => engine.notify(...args),
   });
-  const engine = createLeagueEngine(db, { index, one, all, run, fail, transaction, audit });
+  const live = createLiveDrafts({db, redis, acceptsOrigin, cookieSessionRe, sessionUser, idleMs});
+  const engine = createLeagueEngine(db, { publishDraft: live.publish, index, one, all, run, fail, transaction, audit });
   const catalog = createPlayerCatalog(db, { index, one, all, run, fail, transaction, audit });
   const research = playerResearch || createPlayerResearch({ db, redis, footballFeed });
   const identity = createIdentity(db, {
@@ -1070,5 +1072,6 @@ export async function createApi(
     (ticking ??= runTick().finally(() => {
       ticking = null;
     }));
+  api.attachDrafts = live.attach;
   return api;
 }

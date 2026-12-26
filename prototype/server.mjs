@@ -53,12 +53,13 @@ const server=http.createServer(async(req,res)=>{
  const content=await readFile(file);res.writeHead(200,{'Content-Type':types[path.extname(file)]||'application/octet-stream','Cache-Control':'no-cache'});res.end(req.method==='HEAD'?undefined:content);
  }catch{res.writeHead(404).end('Not found')}
 });
+const stopDrafts=api.attachDrafts(server);
 server.requestTimeout=15000;server.headersTimeout=10000;server.listen(port,host,()=>console.log(`Local: http://${host}:${port}`));
 
 function shutdown(){
  if(!transitionServer('stop'))return;
  clearInterval(worker);clearInterval(nflWorker);
- stopHeartbeat();
+ stopHeartbeat();stopDrafts();
  setTimeout(()=>process.exit(1),14000).unref();
  server.close(async()=>{
   await Promise.allSettled([...inFlight,working,refreshing]);
