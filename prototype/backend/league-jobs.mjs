@@ -50,8 +50,11 @@ export function startLeagueJobs(engine, redis, max = 10) {
       settings: { backoffStrategy: retryDelay },
     });
     // redis.mjs already logs connection errors with a rate limit.
+    let reported = 0;
     const report = error => {
-      if (!stopping && redis.ok()) console.error('League queue:', error.code || error.message);
+      if (stopping || !redis.ok() || Date.now() - reported < 30000) return;
+      reported = Date.now();
+      console.error('League queue:', kind, error.message);
     };
     queue.on('error', report);
     worker.on('error', report);

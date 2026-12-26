@@ -58,6 +58,10 @@ async function connectServer(connectionString, max) {
     async begin(work) {
       const client = await pool.connect();
       let broken;
+      // pg removes the pool error listener during checkout. A terminated socket can also
+      // emit an error between statements, outside the query promise.
+      const disconnected = error => { broken = error; };
+      client.on('error', disconnected);
       try {
         await client.query('BEGIN');
         const result = await work(wrap(client));
@@ -67,6 +71,7 @@ async function connectServer(connectionString, max) {
         await client.query('ROLLBACK').catch((failure) => (broken = failure));
         throw error;
       } finally {
+        client.off('error', disconnected);
         client.release(broken);
       }
     },
