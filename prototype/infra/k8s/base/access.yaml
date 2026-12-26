@@ -1,0 +1,53 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny}
+spec:
+  policyTypes: [Ingress]
+  podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: proxy}
+spec:
+  policyTypes: [Ingress]
+  podSelector:
+    matchExpressions: [{key: app, operator: In, values: [proxy]}]
+  ingress:
+    - ports: [{port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: web}
+spec:
+  policyTypes: [Ingress]
+  podSelector:
+    matchExpressions: [{key: app, operator: In, values: [web]}]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: proxy}}
+      ports: [{port: 4173}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: metrics}
+spec:
+  policyTypes: [Ingress]
+  podSelector:
+    matchExpressions: [{key: app, operator: In, values: [web, worker]}]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: prometheus}}
+      ports: [{port: 9091}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: storage}
+spec:
+  policyTypes: [Ingress]
+  podSelector:
+    matchExpressions: [{key: app, operator: In, values: [db, redis]}]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions: [{key: app, operator: In, values: [web, worker, migrate]}]
+      ports: [{port: 5432}, {port: 6379}]

@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [namespace.yaml, web.yaml, worker.yaml, proxy.yaml, migrate.yaml, scaling.yaml, access.yaml]
+configMapGenerator:
+  - name: runtime
+    literals:
+      - PG_POOL_MAX=8
+      - TRUST_PROXY=1
+      - METRICS_PORT=9091
+      - AUTO_STATS=false
+  - name: nginx
+    files: [nginx.conf, resolver.conf]

@@ -1,6 +1,9 @@
-node_modules
-.git
-.env*
-data
-research
-*.log
+**
+!package*.json
+!server.mjs
+!backend/**
+!dist/**
+!scripts/migrate.mjs
+!scripts/import-sqlite.mjs
+!scripts/sync-nfl-data.mjs
+**/.env*

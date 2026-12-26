@@ -1,0 +1,28 @@
+groups:
+  - name: playbook
+    rules:
+      - alert: ApiSlow
+        expr: 'histogram_quantile(0.95, sum by (le) (rate(playbook_http_request_duration_seconds_bucket[5m]))) > 0.3'
+        for: 1m
+        annotations:
+          summary: API p95 exceeds 300 ms
+      - alert: ApiErrors
+        expr: 'sum(rate(playbook_http_request_duration_seconds_count{status=~"5.."}[5m])) / sum(rate(playbook_http_request_duration_seconds_count[5m])) > 0.001'
+        for: 1m
+        annotations:
+          summary: More than 0.1% of requests failed
+      - alert: LateWaiver
+        expr: 'sum(increase(playbook_job_lag_seconds_count{kind=~"waiver.*"}[5m])) > sum(increase(playbook_job_lag_seconds_bucket{kind=~"waiver.*",le="60"}[5m]))'
+        for: 1m
+        annotations:
+          summary: Waiver finished over 60 seconds late
+      - alert: RedisDown
+        expr: 'min(playbook_redis_up) == 0 or absent(playbook_redis_up)'
+        for: 1m
+        annotations:
+          summary: Redis unavailable or telemetry missing
+      - alert: PostgresOrApiDown
+        expr: 'probe_success == 0 or absent(probe_success)'
+        for: 1m
+        annotations:
+          summary: Check Postgres, API readiness and probe
