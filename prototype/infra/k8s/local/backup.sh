@@ -28,17 +28,21 @@ esac
 scratch=playbook_backup_restore_check
 created=no
 tmp=
+alert() {
+    [ -n "${ALERTMANAGER_URL:-}" ] || return 0
+    ends=$(date -u -d "@$(($(date +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ)
+    busybox wget -q -T 5 -O /dev/null --header 'Content-Type: application/json' \
+        --post-data '[{"labels":{"alertname":"BackupFailed","severity":"critical"},"annotations":{"summary":"Playbook PostgreSQL backup failed"},"endsAt":"'"$ends"'"}]' \
+        "${ALERTMANAGER_URL%/}/api/v2/alerts" 2>/dev/null
+}
 cleanup() {
     status=$?
     if [ "$created" = yes ]; then dropdb -w "$scratch" || :; fi
     if [ -n "$tmp" ]; then rm -f "$tmp" || :; fi
     if [ "$status" != 0 ]; then
         echo "Playbook backup failed" >&2
-        if [ -n "${ALERTMANAGER_URL:-}" ]; then
-            busybox wget -q -T 5 -O /dev/null --header 'Content-Type: application/json' \
-                --post-data '[{"labels":{"alertname":"BackupFailed","severity":"critical"},"annotations":{"summary":"Playbook PostgreSQL backup failed"}}]' \
-                "${ALERTMANAGER_URL%/}/api/v2/alerts" 2>/dev/null || echo "Backup alert delivery failed" >&2
-        fi
+        # Stays open for longer than a day, so only a good backup closes it.
+        alert 100000 || echo "Backup alert delivery failed" >&2
     fi
     exit "$status"
 }
@@ -87,6 +91,7 @@ touch "$tmp"
 mv "$tmp" "$file"
 tmp=
 echo "Verified $file"
+alert 0 || :
 set -- /backups/$pattern
 while [ "$#" -gt 7 ]; do
     rm "$1"
