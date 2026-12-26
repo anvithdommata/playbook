@@ -105,6 +105,10 @@ export const steps = [
  CREATE TABLE helper_requests(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   request TEXT NOT NULL, expires BIGINT NOT NULL);
  `)),
+ db=>db.exec(`
+ ALTER TABLE drafts ADD COLUMN request_id TEXT;
+ ALTER TABLE waiver_runs ADD COLUMN request_id TEXT;
+ `),
 ];
 
 const applied=async db=>(await db.one('SELECT coalesce(max(version),0) AS version FROM schema_migrations')).version;

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { log, summarize, traceJob } from './log.mjs';
 import { DelayedError, Queue, Worker } from 'bullmq';
 import { metrics } from './metrics.mjs';
 
@@ -14,17 +16,29 @@ export function startLeagueJobs(engine, redis, max = 10) {
   // Reconnecting consumers can overlap the direct fallback. Share the same database budget.
   let slots = concurrency;
   const waiters = [];
-  async function execute(row) {
+  // Queue keys contain reversible league identifiers. Use a stable opaque ID across workers.
+  function execute(row, job) {
+    const id = createHash('sha256').update(jobId(row)).digest('hex').slice(0, 32);
+    return traceJob(row, id, job?.attemptsStarted || 1, () => run(row, job));
+  }
+  async function run(row, job) {
     if (slots) slots--;
     else await new Promise(resolve => waiters.push(resolve));
     const { kind, deadline } = row;
     const start = Date.now();
     let result = 'error';
     try {
+      log('info', 'job.started', { lagMs: start - deadline });
       const changed = await engine.runLeague(row);
       result = changed === undefined ? 'stale' : 'success';
       if (changed !== undefined) metrics.jobLag.observe({ kind }, (Date.now() - deadline) / 1000);
+    } catch (error) {
+      const retry = !job || job.attemptsMade < 3 || error.status === 503;
+      if (error.status === 503) summarize('job.unavailable');
+      else log('error', retry ? 'job.retry' : 'job.failed', { lagMs: Date.now() - deadline });
+      throw error;
     } finally {
+      if (result !== 'error') log('info', 'job.finished', { result, lagMs: Date.now() - deadline, ms: Date.now() - start });
       if (waiters.length) waiters.shift()();
       else slots++;
       metrics.jobs.inc({ kind, result });
@@ -38,7 +52,7 @@ export function startLeagueJobs(engine, redis, max = 10) {
     const queue = new Queue(kind, options);
     const worker = new Worker(kind, async (job, token) => {
       try {
-        await execute(job.data);
+        await execute(job.data, job);
       } catch (error) {
         // A busy or restarting database is not the league's fault: wait without using up a retry.
         if (error.status === 503) {
@@ -55,11 +69,8 @@ export function startLeagueJobs(engine, redis, max = 10) {
       settings: { backoffStrategy: retryDelay },
     });
     // redis.mjs already logs connection errors with a rate limit.
-    let reported = 0;
-    const report = error => {
-      if (stopping || !redis.ok() || Date.now() - reported < 30000) return;
-      reported = Date.now();
-      console.error('League queue:', kind, error.message);
+    const report = () => {
+      if (!stopping && redis.ok()) summarize('queue.failed', { kind });
     };
     queue.on('error', report);
     worker.on('error', report);
@@ -100,7 +111,7 @@ export function startLeagueJobs(engine, redis, max = 10) {
     if (stopping) return;
     // BullMQ waits indefinitely through disconnects. Bound the wait and keep at most one outstanding batch.
     if (redis?.ok() && !pending) {
-      pending = offer(rows).then(() => true, () => false).finally(() => { pending = null; });
+      pending = offer(rows).then(() => true, () => { summarize('queue.offer_failed'); return false; }).finally(() => { pending = null; });
       let timeout;
       const sent = await Promise.race([pending, new Promise(resolve => {
         timeout = setTimeout(() => resolve(false), 500);

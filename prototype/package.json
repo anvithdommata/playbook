@@ -7,7 +7,7 @@
     "start": "node server.mjs",
     "build": "node scripts/build-charts.mjs",
     "check": "node --check dist/app.js && node --check server.mjs && node check.mjs",
-    "check:backend": "node nfl-data.test.mjs && node assistant-formats.test.mjs && node model-readiness.test.mjs && node model-readiness-api.test.mjs && node prediction-inputs-api.test.mjs && node player-research.test.mjs && node player-research-api.test.mjs && node web-operations.test.mjs && node live-automation.test.mjs && node live-status.test.mjs && node live-estimate.test.mjs && node game-day-window.test.mjs && node league-format.test.mjs && node public-football-api.test.mjs && node sample-live.test.mjs && node api-contract.test.mjs && node worker.test.mjs && node migrations.test.mjs",
+    "check:backend": "node log.test.mjs && node nfl-data.test.mjs && node assistant-formats.test.mjs && node model-readiness.test.mjs && node model-readiness-api.test.mjs && node prediction-inputs-api.test.mjs && node player-research.test.mjs && node player-research-api.test.mjs && node web-operations.test.mjs && node live-automation.test.mjs && node live-status.test.mjs && node live-estimate.test.mjs && node game-day-window.test.mjs && node league-format.test.mjs && node public-football-api.test.mjs && node sample-live.test.mjs && node api-contract.test.mjs && node worker.test.mjs && node migrations.test.mjs",
     "check:api": "node backend.test.mjs && node cached-source.test.mjs && node football-feed.test.mjs && node trending-api.test.mjs",
     "check:workspace": "node workspace.test.mjs",
     "check:engine": "node engine.test.mjs && node lifecycles.test.mjs",
@@ -21,6 +21,7 @@
     "check:postgres": "node postgres.test.mjs",
     "check:shared": "node shared.test.mjs",
     "check:jobs": "node league-jobs.test.mjs",
+    "check:logs": "node scripts/log-test.mjs",
     "check:crash": "node scripts/crash-test.mjs",
     "check:redis": "node redis.test.mjs"
   },

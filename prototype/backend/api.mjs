@@ -1,3 +1,4 @@
+import { log, requestId, summarize, traceRequest } from './log.mjs';
 import { createLiveDrafts } from './live-drafts.mjs';
 import { createRateLimit } from './rate-limit.mjs';
 import { metrics } from './metrics.mjs';
@@ -858,7 +859,7 @@ export async function createApi(
     ['POST /api/admin/simulate', simulateLeague],
   ]);
 
-  const api = async function (req, res, url) {
+  const api = (req, res, url) => traceRequest(req, res, async () => {
     const acceptEncoding = req.headers['accept-encoding'];
     const start = performance.now();
     metrics.httpInFlight.inc();
@@ -950,7 +951,10 @@ export async function createApi(
       res.writeHead(code, headers);
       res.end(payload);
     };
-    const send = (code, value) => writePayload(code, JSON.stringify(value));
+    const send = (code, value) => {
+      if (code >= 500 && value.error && !value.diagnosticSnapshot) value = { ...value, requestId: requestId() };
+      writePayload(code, JSON.stringify(value));
+    };
     send.raw = (code, jsonString, precompressed) => writePayload(code, jsonString, precompressed);
     send.gzip = canGzip;
     try {
@@ -980,6 +984,7 @@ export async function createApi(
       }
       if (inFlight >= maxInFlight) {
         metrics.httpShed.inc();
+        summarize('http.overload', { status: 503 });
         res.setHeader?.('Retry-After', '1');
         return send(503, { error: 'The service is busy. Try again shortly.', code: 'UNAVAILABLE' });
       }
@@ -1069,7 +1074,6 @@ export async function createApi(
       fail(404, 'Endpoint not found');
     } catch (error) {
       const status = error.status || 500;
-      if (!error.status) console.error('API request failed:', error.code || error.name);
       if (status === 405) res.setHeader('Allow', allowedMethods(url.pathname, isDevPreview()) || 'POST');
       send(status, {
         error: error.status ? error.message : 'Request failed',
@@ -1078,9 +1082,18 @@ export async function createApi(
     } finally {
       if (pendingSend) await pendingSend;
       if (counted) inFlight--;
+      const ms = Math.round(performance.now() - start);
+      if (statusCode >= 500 || ms > 1000) {
+        const route = pattern.replace(/^\/api\/(leagues|players|stats)\/[^/]+/, '/api/$1/:id');
+        const fields = { route, status: statusCode, ms };
+        if (statusCode === 503) {
+          if (counted || pattern === '/api/health' || pattern === '/api/ready') summarize('http.unavailable', fields);
+        } else if (statusCode >= 500) log('error', 'http.failed', fields);
+        else log('warn', 'http.slow', fields);
+      }
       observeRequest(req.method, pattern, statusCode, start);
     }
-  };
+  });
   let lastTickAt = null,
     workerState = 'starting',
     ticking = null;

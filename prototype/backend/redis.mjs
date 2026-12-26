@@ -1,3 +1,4 @@
+import { availability, summarize } from './log.mjs';
 import Redis from 'ioredis';
 
 // Redis is optional and never the source of truth. Without REDIS_URL, or while it is down, the app
@@ -14,24 +15,25 @@ export const PREFIX = 'pb:';
 export function createRedis(url = process.env.REDIS_URL, { commandTimeout = 250 } = {}) {
   if (!url) return null;
   const open = new Set();
-  let reported = 0;
+  const report = availability('redis');
   const connect = (options) => {
     const connection = new Redis(url, {
       connectTimeout: 2000,
       retryStrategy: (attempt) => Math.min(attempt * 200, 2000),
       ...options,
     });
-    connection.on('error', (error) => {
-      if (Date.now() - reported < 30000) return;
-      reported = Date.now();
-      console.error('Redis unavailable:', error.code || error.name);
+    connection.on('error', () => {
+      if (connection === client) report(false);
+      else if (client.status === 'ready') summarize('redis.connection_failed');
     });
     open.add(connection);
     return connection;
   };
   const client = connect({ commandTimeout, enableOfflineQueue: false, maxRetriesPerRequest: 0 });
+  client.on('ready', () => report(true));
+  client.on('close', () => { if (open.size) report(false); });
   return {
-    client,
+    client, report,
     ok: () => client.status === 'ready',
     subscriber: () => connect({ maxRetriesPerRequest: null }),
     queue: () => connect({ maxRetriesPerRequest: null }),
