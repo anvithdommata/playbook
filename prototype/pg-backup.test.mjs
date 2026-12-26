@@ -80,10 +80,13 @@ PATH=/tmp/bin:$PATH sh /backup.sh`, /Playbook backup failed/);
   shell('PGPORT=1 ALERTMANAGER_URL=http://127.0.0.1:1 sh /backup.sh', /connection.*failed[\s\S]*Backup alert delivery failed/i);
   assert.equal(hashes(), before);
   sql('CREATE DATABASE playbook_backup_restore_check');
-  shell('sh /backup.sh', /already exists/);
-  sql('DROP DATABASE playbook_backup_restore_check');
+  shell('touch /backups/.partial.killed');
+  shell('exec 8>/backups/.lock; flock 8; sh /backup.sh 8>&-', /Another backup is running/);
   assert.equal(hashes(), before);
+  // Leftovers of a killed run are cleared, not a reason to stop backing up.
   shell('sh /backup.sh');
+  shell('test ! -e /backups/.partial.killed');
+  assert.equal(sql("SELECT count(*) FROM pg_database WHERE datname='playbook_backup_restore_check'"), '0');
   assert.equal(shell('ls /backups/*.dump | wc -l'), '7');
   shell('test ! -e /backups/playbook-20000101T000000000000Z.dump');
   shell('touch -t 200001010000 /backups/*.dump');
@@ -93,7 +96,7 @@ PATH=/tmp/bin:$PATH sh /backup.sh`, /Playbook backup failed/);
 createdb -T template0 playbook
 pg_restore --exit-on-error -d playbook "${archive}"`);
   assert.equal(sql(rows), expected);
-  console.log('PASS: snapshot under concurrent writes, full recovery, retention, stale health, corruption, outage and scratch collision.');
+  console.log('PASS: snapshot under concurrent writes, full recovery, retention, stale health, corruption, outage, overlap and leftovers of a killed run.');
 } finally {
   compose('down', '-v');
 }

@@ -42,11 +42,16 @@ cleanup() {
     fi
     exit "$status"
 }
+[ "$PGDATABASE" != "$scratch" ] || exit 1
+# The lock goes away with the process, so a killed run never blocks the next one.
+exec 9>/backups/.lock
+flock -n 9 || { echo "Another backup is running" >&2; exit 1; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-# Never reuse or remove an existing database. CREATE also excludes concurrent runs.
-[ "$PGDATABASE" != "$scratch" ] || exit 1
+# Holding the lock, anything left under these names is from a killed run.
+rm -f /backups/.partial.*
+dropdb -w --if-exists "$scratch"
 createdb -w -T template0 "$scratch"
 created=yes
 tmp=$(mktemp /backups/.partial.XXXXXX)

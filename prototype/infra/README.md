@@ -35,7 +35,7 @@ docker compose --env-file .env.scale -p playbook-scale exec -T backup sh /backup
 
 Compose uses the postgres-backups volume. To use a host folder, set e.g. `BACKUP_DIR=D:/PlaybookBackups` in .env.scale before starting. Local Kubernetes uses the postgres-backups PVC. **A copy on the same disk is lost with the disk.** Copy completed `playbook-*.dump` files to protected off-machine storage. Treat them like production data. AWS uses RDS backups.
 
-Every run needs room on Postgres for a second database and on backup storage for an eighth dump. It restores into `playbook_backup_restore_check` and compares the migration version and counts for users, leagues, ownership, claims, waiver runs and drafts against the dump snapshot. A pre-existing check database blocks the run. After an abrupt interruption, confirm no backup is running and verify the database is disposable before manually removing it and any abandoned `.partial.*` files.
+Every run needs room on Postgres for a second database and on backup storage for an eighth dump. It restores into `playbook_backup_restore_check` and compares the migration version and counts for users, leagues, ownership, claims, waiver runs and drafts against the dump snapshot. That database name is reserved for this: each run removes one left behind by a killed run. Two backups cannot run at once.
 
 ### Disaster recovery
 
