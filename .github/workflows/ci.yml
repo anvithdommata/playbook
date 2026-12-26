@@ -15,6 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
+      redis:
+        image: redis:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 12
       postgres:
         image: postgres:18-alpine
         env:
@@ -54,7 +58,37 @@ jobs:
       - run: npm run check:assistant
         env:
           NODE_OPTIONS: --import ./test-fixtures/offline.mjs
+      - run: npm run check:redis
+        env:
+          TEST_REDIS_URL: redis://127.0.0.1:6379
       - run: npm run check:postgres
         env:
           TEST_DATABASE_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
       - run: npm run check:ui
+
+
+  infrastructure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: prototype
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose --profile monitoring config -q
+        env:
+          POSTGRES_PASSWORD: ci-only
+      - run: |
+          kubectl --context docker-desktop kustomize infra/k8s/local > /dev/null
+          kubectl --context docker-desktop kustomize infra/k8s/aws > /dev/null
+          cmp infra/nginx.conf infra/k8s/base/nginx.conf
+      - run: |
+          docker run --rm -v "$PWD/infra/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$PWD/infra/resolver.conf:/etc/nginx/resolver.conf:ro" nginx:stable-alpine nginx -t
+          docker run --rm --entrypoint promtool -v "$PWD/infra/monitoring:/etc/prometheus:ro" prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml /etc/prometheus/prometheus-k8s.yml
+      - working-directory: prototype/infra/terraform
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src hashicorp/terraform:1.12.2 init -backend=false
+          for check in "fmt -check" validate test; do
+            docker run --rm --network none -v "$PWD:/src" -w /src hashicorp/terraform:1.12.2 $check
+          done
+      - run: docker build -t playbook:infra .
