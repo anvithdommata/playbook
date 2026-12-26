@@ -32,7 +32,7 @@ The app speaks Postgres in two ways:
 - **Local (default):** the same engine embedded in the app (PGlite), stored in `data/postgres`. Nothing to install. It updates its own schema.
 - **Server:** set `DATABASE_URL=postgres://...`. Run `npm run migrate` once per release before starting app servers; they refuse to start on an out-of-date schema. Production (`NODE_ENV=production`) requires this.
 
-Server settings: `PG_POOL_MAX` connections per app server (10), `PG_CONNECT_TIMEOUT_MS` (5000), `PG_STATEMENT_TIMEOUT_MS` (10000). Keep app servers x `PG_POOL_MAX` below the database's connection limit.
+Server settings: `PG_POOL_MAX` connections per app server (10), `PG_CONNECT_TIMEOUT_MS` (5000), `PG_STATEMENT_TIMEOUT_MS` (10000). Size the total for the database, not for the number of app servers: with four servers on a 2-CPU Postgres, 3 connections each beat 10.
 
 **Data from the old SQLite version:** on the first local start with an empty database, the app copies `data/playbook.sqlite` across, all or nothing. The old file is only read and stays where it is. For a server, run `npm run import:sqlite -- OLD_FILE` with `DATABASE_URL` set.
 
@@ -49,13 +49,21 @@ One import serves every league. The app checks once a minute for finished NFL we
 - `npm run sync:nfl -- stats SEASON FROM [TO]` or `npm run sync:nfl -- forecast FOLDER` does the same by hand.
 - `AUTO_STATS=false` turns the automatic check off.
 
-## Container and Kubernetes scaffolds
+## Several servers
 
-`docker compose config --quiet` validates the Compose document. Set `POSTGRES_PASSWORD` in `prototype/.env` (ignored by Git), then `docker compose up --build` runs Postgres, a one-time schema job, one Node instance and a local NGINX reverse proxy bound to 127.0.0.1. Nothing is deployed. Data from an older Compose setup is imported with `docker compose run --rm playbook node scripts/import-sqlite.mjs /app/data/playbook.sqlite`.
+`npm start` is still one process that does everything, with an embedded database and no Redis. To spread the work:
 
-`infra/kubernetes.yaml` defines one non-root replica, a persistent volume, resource limits, health probes and an internal Service. Replace the placeholder HTTPS origin and image before applying. It is a deployment starting point, not a validated cluster or load-balancing benchmark. TLS ingress is not configured. It needs a Postgres server and a `playbook-database` secret. Keep it at one replica until rate limits and caches are shared.
+| Setting | Meaning |
+|---|---|
+| `ROLE=web` / `worker` / `all` | API and live-draft connections / waivers, autopicks and NFL data / both (default) |
+| `REDIS_URL` | Shared cache, rate limits, job queue and live-draft messages. Optional: without it, or while it is down, the app falls back to memory and Postgres |
+| `METRICS_PORT` | Prometheus metrics on a separate port. Never expose it |
+| `WORKER_CONCURRENCY` | Jobs at once per worker (4), always kept below `PG_POOL_MAX` |
+| `RATE_LIMIT_AUTH`, `RATE_LIMIT_API`, `RATE_LIMIT_FLOOD` | Per minute: sign-in attempts per network (30), requests per session (240), requests per network (3000) |
 
-To scale horizontally: keep rate limits and caches in shared storage, run stateless API replicas behind managed HTTPS load balancing, keep forecast snapshots versioned/cached, and move training, waiver scheduling and AI jobs to durable workers. Add autoscaling only after representative load tests. Model training never runs inside an HTTP request. Deployment remains local-only until the owner authorizes publication.
+A failed waiver or autopick job retries after 1, 5 and 15 seconds, then again after 10 minutes. A busy database only delays a job. Running a job twice changes nothing.
+
+The whole stack runs on this PC with Docker Compose or Docker Desktop's Kubernetes: see [infra/README.md](infra/README.md). New accounts there need `docker exec playbook-scale-db-1 psql -U playbook -c "UPDATE users SET verified=1"` because no email service is set up. The AWS version in `infra/terraform` has only been checked offline and must not be launched without the owner's approval. The design and its measured results are in [scale-architecture.md](../research/scale-architecture.md).
 
 ## Assistant setup
 

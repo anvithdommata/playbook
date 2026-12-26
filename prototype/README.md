@@ -38,11 +38,14 @@ Read [LOCAL-LEAGUE-ENGINE.md](LOCAL-LEAGUE-ENGINE.md) for native engine workflow
 - `npm run check:postgres`: two app servers racing on one real Postgres (needs `TEST_DATABASE_URL`).
 - `npm run check:ui`: real renderer branches/escaping without a browser.
 - `node scripts/simulate-users.mjs 12`: disposable concurrent participant journeys in an in-memory database on port 4318. Not a production capacity benchmark.
-- `docker compose config --quiet`: Compose validation.  Kubernetes scaffold has not been deployed or cluster-tested.
+- `npm run check:redis`, `check:shared`, `check:jobs`: Redis outages, shared limits, live drafts and the job queue (real services with `TEST_REDIS_URL` and `TEST_DATABASE_URL`).
+- `npm run check:crash -- 200`: kills workers, Redis and Postgres connections in the middle of waiver night and compares every award with an undisturbed run. Needs Docker.
+- `load/`: load tests and their results.
+- `node infra/k8s/smoke.mjs`: rolling restart, replaced pod and autoscaler checks on Docker Desktop's Kubernetes.
 
 ## Boundaries
 
-Live football/news/injury/kickoff feeds, exact Sleeper projections, configured email delivery/MFA keys, push delivery, production security/browser/load validation, and full-format support remain pending. Native scoring currently uses explicit manager imports and immutable whole-week locks. IR, kickers/defenses, auction/keeper/dynasty formats, pick trades and advanced waiver/review policies are not implemented. Model training/lifecycle remains in NFL Predictions. SQLite supports one API instance; PostgreSQL/shared rate limits are prerequisites for horizontal scaling. NGINX/Compose and Kubernetes files are local/staging scaffolds, not evidence of production readiness.
+Live football/news/injury/kickoff feeds, exact Sleeper projections, configured email delivery/MFA keys, push delivery, production security/browser/load validation, and full-format support remain pending. Native scoring currently uses explicit manager imports and immutable whole-week locks. IR, kickers/defenses, auction/keeper/dynasty formats, pick trades and advanced waiver/review policies are not implemented. Model training/lifecycle remains in NFL Predictions. Several servers, workers and a load balancer have been tested on one PC only. That is evidence about the design, not a production deployment.
 
 Local-only. No source uploaded or site deployed. No phone or Swift work is in scope. Local preview is left running when requested.
 

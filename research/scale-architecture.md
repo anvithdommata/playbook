@@ -30,3 +30,40 @@ Target: 10,000 users in 830 leagues, shown on one PC. Nothing is deployed; the A
 **Live drafts:** WebSocket at `/ws`, signed in by the session cookie with an `Origin` check. Each draft change has a number (the draft revision). A browser that sees a gap reloads from Postgres. Channel `pb:draft:<league>`.
 
 **Metrics:** names live in `backend/metrics.mjs`. No user, league or raw address in a label.
+
+## Results
+
+Full tables, limits and how to repeat them: [load/README.md](../prototype/load/README.md). In short, on one PC with simulated users:
+
+- Every target passed: normal traffic, the Sunday spike with a server or Redis killed, about 30,000 waiver claims with a worker killed, and 1,200 live-draft connections.
+- One server used to fail 57-60% of the Sunday spike (830 requests/s). It now refuses under 1%, and two servers refuse almost nothing.
+- Break-point: about 1,000 requests/s with one server, 1,500 with two. Then Postgres is the limit; giving it 4 CPUs carried four servers past 2,500.
+
+## Decisions and why
+
+| Choice | Instead of | Why |
+|---|---|---|
+| Postgres with one lock per league | SQLite | several servers can write at once, and one league's changes still take turns |
+| REST | GraphQL | the pages already ask for what they need, and compression plus shared weekly stats fixed the large responses |
+| One app with roles | microservices | one codebase and one database transaction per waiver run |
+| Redis for cache, limits, queue and messages | Kafka | thousands of jobs a week, not millions a second; one service to run |
+| Postgres decides what is due, Redis only hands it out | queue as the record | losing Redis loses nothing |
+| WebSockets for drafts only | everywhere | other pages do not need updates within a second |
+| Refuse work early (503) when a server is full | let requests queue | under overload most people still get fast pages |
+| Few database connections per server | a big pool each | the database has 2 CPUs; more connections only made it slower |
+| One Postgres | read replicas or sharding | 10,000 users fit well inside one; its CPU is the first thing to grow |
+| People's own AI plans through a helper on their computer | a shared paid API | no AI bill, and the site never sees their sign-in. Google's terms allow this for its CLI; Anthropic and OpenAI should confirm before a public launch |
+
+## What is not proven
+
+Nothing has run in AWS or been opened to the internet. The Terraform was checked offline with a stand-in for AWS. Real people, real internet delay, hours-long load and losing the whole PC are untested. The helper was tested with a fake AI program only.
+
+## Resume wording that matches the evidence
+
+- Scaled a fantasy football platform (Node.js, PostgreSQL, Redis, NGINX) from one server failing 57% of an 830 requests/s game-day spike to a load-balanced cluster serving it at p95 5 ms with 0.01% errors, in k6 tests simulating 5,000 concurrent users.
+- Built a fault-tolerant waiver queue (BullMQ, PostgreSQL advisory locks, idempotent jobs) that settled 29,880 claims across 830 leagues in under 5 seconds with a worker killed mid-run, with no lost or duplicate awards.
+- Delivered live draft picks to 1,200 WebSocket connections across 3 servers through Redis pub/sub, p95 under 5 ms from save to delivery.
+- Found through load testing that load-balancer retries turned a 22% overload into a 94% outage, and that oversized connection pools made four servers slower than two; fixed both.
+- Containerized with Docker and Kubernetes (rolling restarts with no failed requests, autoscaling from 3 to 6 servers), added Prometheus and Grafana, and wrote and validated Terraform for AWS (EKS, RDS, ElastiCache).
+
+Say "simulated" or "load-tested", and "wrote and validated" for AWS. Do not say "deployed" or "10,000 users" without "seeded" or "simulated".

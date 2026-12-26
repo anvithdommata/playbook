@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Playbook system design</title>
+<style>
+:root{color-scheme:light dark;
+ --ink:var(--foreground,light-dark(#161616,#f0f0ec));
+ --quiet:var(--muted-foreground,light-dark(#5f5f5b,#a0a09a));
+ --rule:var(--border,light-dark(#d5d5cf,#343434));
+ --fill:var(--card,light-dark(#f6f6f2,#171717));
+ --key:var(--chart-1,light-dark(#1d5fc4,#7fb0ff))}
+body{margin:0 auto;max-width:860px;color:var(--ink);font:14px/1.5 var(--font-sans,system-ui,sans-serif)}
+h2{font-size:16px;font-weight:600;margin:32px 0 8px;text-wrap:balance}
+p,figcaption{color:var(--quiet);margin:0;max-width:68ch}
+figure{margin:0}
+.scroll{overflow-x:auto}
+svg{display:block;width:100%;min-width:660px;height:auto;color:var(--ink)}
+figcaption{margin-top:8px}
+svg text{fill:currentColor;font-size:12px;text-anchor:middle}
+svg .t{font-size:14px;font-weight:600}
+svg .q{fill:var(--quiet)}
+svg .l{text-anchor:start}
+svg .box{fill:var(--fill);stroke:currentColor;stroke-width:1.3}
+svg .plan{stroke-dasharray:5 4}
+svg .zone{fill:none;stroke:var(--quiet);stroke-width:1.5}
+svg .a{fill:none;stroke:currentColor;stroke-width:1.3}
+svg .key{stroke:var(--key);stroke-width:2}
+.flows{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:0 32px}
+ol{margin:0;padding-left:20px}li{margin:4px 0}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;vertical-align:top;padding:8px 16px 8px 0;border-bottom:1px solid var(--rule)}
+th{font-weight:600}
+</style>
+</head>
+<body>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 760 910" role="img" aria-label="Requests go from browsers through Cloudflare and NGINX to three app servers, which share Redis and Postgres. Two workers take jobs from Redis and settle them in Postgres.">
+<defs>
+<marker id="e" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z" fill="context-stroke"/></marker>
+</defs>
+
+<rect class="box" x="220" y="10" width="240" height="54" rx="6"/>
+<text class="t" x="340" y="33">Browsers</text><text class="q" x="340" y="51">1,000 online, 5,000 at peak</text>
+
+<rect class="box" x="20" y="10" width="170" height="54" rx="6"/>
+<text class="t" x="105" y="33">Helper app</text><text class="q" x="105" y="51">runs your own AI plan</text>
+<path class="a" d="M105 64V139H218" marker-end="url(#e)"/>
+
+<path class="a" d="M340 64V110" marker-end="url(#e)"/>
+<text class="q l" x="352" y="91">HTTPS and WebSockets</text>
+
+<rect class="box plan" x="220" y="112" width="240" height="54" rx="6"/>
+<text class="t" x="340" y="135">Cloudflare</text><text class="q" x="340" y="153">HTTPS, CDN, attack protection</text>
+
+<rect class="box" x="535" y="112" width="190" height="54" rx="6"/>
+<text class="t" x="630" y="135">NFL data feeds</text><text class="q" x="630" y="153">outside services</text>
+
+<rect class="zone" x="10" y="200" width="740" height="622" rx="10"/>
+<text class="t l" x="28" y="226">Docker or Kubernetes, on one PC</text>
+
+<path class="a" d="M340 166V240" marker-end="url(#e)"/>
+<text class="q l" x="352" y="190">private tunnel</text>
+
+<rect class="box" x="220" y="242" width="240" height="54" rx="6"/>
+<text class="t" x="340" y="265">NGINX load balancer</text><text class="q" x="340" y="283">one address, skips dead servers</text>
+
+<path class="a" d="M340 296V326M130 326H550M130 326V360" marker-end="url(#e)"/>
+<path class="a" d="M340 326V360" marker-end="url(#e)"/>
+<path class="a" d="M550 326V360" marker-end="url(#e)"/>
+<text class="q" x="235" y="318">to the least busy server</text>
+<path class="a" d="M630 360V168" marker-end="url(#e)"/>
+<text class="q l" x="640" y="300">only when Redis</text><text class="q l" x="640" y="316">has no fresh copy</text>
+
+<rect class="box" x="40" y="362" width="180" height="58" rx="6"/>
+<text class="t" x="130" y="386">App server 1</text><text class="q" x="130" y="405">Node.js, keeps no state</text>
+<rect class="box" x="250" y="362" width="180" height="58" rx="6"/>
+<text class="t" x="340" y="386">App server 2</text><text class="q" x="340" y="405">Node.js, keeps no state</text>
+<rect class="box" x="460" y="362" width="180" height="58" rx="6"/>
+<text class="t" x="550" y="386">App server 3</text><text class="q" x="550" y="405">Node.js, keeps no state</text>
+<text class="q l" x="652" y="388">autoscales</text><text class="q l" x="652" y="404">to 6</text>
+
+<path class="a" d="M130 420V450M340 420V450M550 420V450M130 450H550"/>
+<path class="a" d="M155 450V508" marker-end="url(#e)" marker-start="url(#e)"/>
+<path class="a key" d="M525 450V508" marker-end="url(#e)"/>
+<text class="q l" x="167" y="484">cached data, live draft picks</text>
+<text class="q" x="513" y="484" style="text-anchor:end">all saved data</text>
+
+<rect class="box" x="40" y="510" width="230" height="74" rx="6"/>
+<text class="t" x="155" y="534">Redis</text><text class="q" x="155" y="553">cache, rate limits,</text><text class="q" x="155" y="570">job queue, pub/sub</text>
+<rect class="box" x="410" y="510" width="230" height="74" rx="6"/>
+<text class="t" x="525" y="534">Postgres</text><text class="q" x="525" y="553">the source of truth:</text><text class="q" x="525" y="570">FAAB, rosters, claims, drafts</text>
+
+<rect class="box" x="664" y="510" width="80" height="74" rx="6"/>
+<text class="t" x="704" y="534">Model</text><text class="q" x="704" y="553">weekly</text><text class="q" x="704" y="570">forecasts</text>
+<path class="a" d="M664 547H642" marker-end="url(#e)"/>
+
+<path class="a" d="M100 584V668H208" marker-end="url(#e)"/>
+<text class="q l" x="112" y="620">due jobs</text>
+<path class="a key" d="M470 668H580V586" marker-end="url(#e)"/>
+<text class="q l" x="592" y="630">one lock per league</text>
+
+<rect class="box" x="210" y="628" width="260" height="80" rx="6"/>
+<text class="t" x="340" y="655">Workers 1 and 2</text><text class="q" x="340" y="675">waivers, autopicks, NFL data</text><text class="q" x="340" y="692">if one dies, the other finishes</text>
+
+<rect class="box" x="40" y="742" width="600" height="56" rx="6"/>
+<text class="t" x="340" y="766">Prometheus and Grafana</text><text class="q" x="340" y="785">collect speed, errors, queue and cache numbers</text>
+
+<rect class="box" x="40" y="844" width="230" height="56" rx="6"/>
+<text class="t" x="155" y="867">Terraform</text><text class="q" x="155" y="886">infrastructure as files</text>
+<path class="a" d="M270 872H408" marker-end="url(#e)" stroke-dasharray="5 4"/>
+<text class="q" x="339" y="862">checked offline</text>
+<rect class="box plan" x="410" y="844" width="230" height="56" rx="6"/>
+<text class="t" x="525" y="867">AWS version, never launched</text><text class="q" x="525" y="886">ALB, EKS, RDS, ElastiCache</text>
+</svg>
+</div>
+<figcaption>Solid boxes are built and tested on one PC. Dashed boxes are only written down: the Cloudflare tunnel is configured but never switched on, and nothing exists in AWS. The blue arrows carry the data that must be exact.</figcaption>
+</figure>
+
+<div class="flows">
+<section>
+<h2>Waiver night</h2>
+<ol>
+<li>The deadline passes, and each league becomes one job in Redis.</li>
+<li>A worker takes a job and locks that league in Postgres.</li>
+<li>It settles every claim and updates FAAB in one transaction.</li>
+<li>If the worker dies midway, nothing is half-saved, and the job runs again on the other worker. If Redis dies, workers read due leagues straight from Postgres.</li>
+<li>Claims already settled are skipped, so nothing happens twice.</li>
+</ol>
+</section>
+<section>
+<h2>A live draft pick</h2>
+<ol>
+<li>The pick reaches any app server.</li>
+<li>Postgres saves it. If two picks collide, only one wins.</li>
+<li>Redis announces it to every app server.</li>
+<li>Each server pushes it to its connected browsers.</li>
+<li>A browser that misses a pick number reloads the draft from Postgres.</li>
+</ol>
+</section>
+</div>
+
+<h2>What the tests showed</h2>
+<div class="scroll">
+<table>
+<tr><th>Test</th><th>Simulated load</th><th>Target</th><th>Result, two runs</th></tr>
+<tr><td>Normal</td><td>1,000 online, 170 requests/sec, 3 servers</td><td>95% under 300 ms, under 0.1% errors</td><td>95% within 6 ms, 0.01% errors at most</td></tr>
+<tr><td>Sunday spike</td><td>5,000 online, 830 requests/sec, 2 servers</td><td>Stays up and recovers</td><td>95% within 5 ms, 0.01% errors</td></tr>
+<tr><td>Same spike, a server killed</td><td>3 servers, one killed halfway</td><td>Stays up</td><td>0.01% errors</td></tr>
+<tr><td>Same spike, Redis killed</td><td>3 servers, Redis gone for 15 seconds</td><td>Stays up</td><td>0.01% errors</td></tr>
+<tr><td>Waiver night</td><td>29,880 claims, one of two workers killed</td><td>Done in 60 seconds, no duplicates</td><td>4.6 seconds at most, none lost or duplicated</td></tr>
+<tr><td>Draft night</td><td>100 drafts, 1,200 live connections</td><td>95% of picks delivered within 200 ms</td><td>95% within 4 ms of being saved</td></tr>
+</table>
+</div>
+<p style="margin-top:8px">Everything ran on one PC with made-up users and an estimated mix of requests, so there is no internet delay in these times. Full results and limits: scale-architecture.md.</p>
+</body>
+</html>

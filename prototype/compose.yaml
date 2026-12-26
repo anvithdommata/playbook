@@ -9,7 +9,7 @@ x-image: &image
 x-env: &env
   DATABASE_URL: postgres://playbook:${POSTGRES_PASSWORD:?Set an alphanumeric POSTGRES_PASSWORD in .env.scale}@db:5432/playbook
   REDIS_URL: redis://redis:6379
-  PG_POOL_MAX: "8"
+  PG_POOL_MAX: "4"
   METRICS_PORT: "9091"
   AUTO_STATS: "false"
   NODE_ENV: ${NODE_ENV:-development}

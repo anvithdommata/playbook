@@ -11,7 +11,7 @@ Run from prototype in Windows PowerShell. Use one stack at a time. Only loopback
 
 The script creates random passwords in ignored .env.scale on first use. Keep that file with the local volumes. The app is at http://127.0.0.1:4180. Omit -Monitoring to skip the monitoring services. Grafana is at http://127.0.0.1:3000/d/playbook (admin and GRAFANA_PASSWORD), Prometheus at http://127.0.0.1:9090. Wait for two scrapes before interpreting rates.
 
-Use `-Web 4` at start or `docker compose --env-file .env.scale -p playbook-scale up -d --no-deps --scale web=4 web` while running. Allow several seconds for DNS. Keep web at 9 or fewer. With two workers and 8 pool slots per process this allows 88 connections plus one migration against Postgres' default 100. Kubernetes allows 6 web, 2 workers and a single surge per Deployment (80 plus migration). Leave room for draining pods. Stop preserves data. Only for disposable tests, append `-v` to `docker compose --env-file .env.scale -p playbook-scale --profile monitoring down` to destroy the project's volumes.
+Use `-Web 4` at start or `docker compose --env-file .env.scale -p playbook-scale up -d --no-deps --scale web=4 web` while running. Allow several seconds for DNS. Keep web at 9 or fewer. Each process holds 4 database connections on purpose: on a 2-CPU Postgres, more connections made pages slower, not faster (see load/README.md). Raise it only together with the database's CPUs. Stop preserves data. Only for disposable tests, append `-v` to `docker compose --env-file .env.scale -p playbook-scale --profile monitoring down` to destroy the project's volumes.
 
 ## Docker Desktop Kubernetes
 

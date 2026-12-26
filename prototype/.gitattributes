@@ -8,3 +8,4 @@ infra/**/*.tf* text eol=lf
 infra/**/*.yml text eol=lf
 infra/**/*.json text eol=lf
 .dockerignore text eol=lf
+load/*.sh text eol=lf

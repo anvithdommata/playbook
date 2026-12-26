@@ -4,7 +4,7 @@ resources: [namespace.yaml, web.yaml, worker.yaml, proxy.yaml, migrate.yaml, sca
 configMapGenerator:
   - name: runtime
     literals:
-      - PG_POOL_MAX=8
+      - PG_POOL_MAX=4
       - TRUST_PROXY=1
       - METRICS_PORT=9091
       - AUTO_STATS=false
