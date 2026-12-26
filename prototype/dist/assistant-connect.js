@@ -29,6 +29,7 @@ function computers(devices,busy){
  return `<section class="am-section" aria-label="Your computers">
   <div class="am-section-head"><div><h3>Your computers</h3><p class="am-lede">Keep the helper running on your own computer. Re-check CLIs after connecting.</p></div>
    <button type="button" class="button small" id="am-pair" ${disabled}>Connect a computer</button></div>
+  <div class="am-cli-list">
   ${show?`<div class="am-cli-card" role="status" style="overflow-wrap:anywhere">
    <p>In the Playbook prototype folder, run</p>
    <code>node helper/playbook-helper.mjs ${esc(location.origin)}</code>
@@ -38,6 +39,7 @@ function computers(devices,busy){
    <div><strong>Computer ${esc(d.id.slice(0,6))}</strong><p class="am-cli-detail">${d.connected?'Connected':'Disconnected'} &middot; Paired ${esc(new Date(d.created).toLocaleString())}</p></div>
    <button type="button" class="button small" data-am-remove="${esc(d.id)}" aria-label="Remove computer ${esc(d.id.slice(0,6))}" ${disabled}>Remove</button>
   </div>`).join('')}
+  </div>
  </section>`;
 }
 
