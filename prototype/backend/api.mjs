@@ -181,7 +181,8 @@ export async function createApi(
     assistantOptions = {},
   } = {},
 ) {
-  const isDevPreview = () => Boolean(devPreviewAuth) && process.env.NODE_ENV !== 'production';
+  // The shared preview identity must never own a personal helper.
+  const isDevPreview = () => !helper && Boolean(devPreviewAuth) && process.env.NODE_ENV !== 'production';
   const loopback = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.exec(origin);
   const aliases = new Set(
     loopback ? ['127.0.0.1', 'localhost', '[::1]'].map(host => 'http://' + host + (loopback[1] || '')) : [],
@@ -638,6 +639,7 @@ export async function createApi(
 
   async function manageHelper({ req, route, user, send }) {
     if (!helper) fail(404, 'Helper disabled.');
+    if (['user@local.playbook', 'admin@local.playbook'].includes(user.email)) fail(403, 'Use your personal account.');
     const data = await body(req, route);
     if (route.endsWith('/code')) return send(200, await helper.issue(user));
     await helper.remove(user, data.id);

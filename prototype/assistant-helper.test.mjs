@@ -7,6 +7,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import WebSocket from 'ws';
 import { createApi } from './backend/api.mjs';
 import { openDatabase } from './backend/db.mjs';
 import { createRedis } from './backend/redis.mjs';
@@ -39,7 +40,7 @@ async function until(check) {
 }
 async function listen() {
   const redis = createRedis(url || '');
-  const api = await createApi(db, { origin, redis, assistantOptions: {
+  const api = await createApi(db, { origin, redis, devPreviewAuth:true, assistantOptions: {
     readResearch: null, readSnapshot: async () => ({ week: 2, season: 2026, players: [] }),
     getConfig: async () => ({ key: 'disabled', model: 'gemini', thinking: 'low' }),
     invoke: () => assert.fail('Owner provider called'),
@@ -78,6 +79,11 @@ try {
     const res = await fetch(host + '/api/assistant' + path, { method:data?'POST':'GET', signal,
       headers:{cookie:cookies[user],origin,'content-type':'application/json'},body:JSON.stringify(data) });
     return { status:res.status, ...await res.json() };
+  }
+  assert.equal((await call('/helper/code',{},'anonymous')).status,401);
+  for (const [path,headers] of [['/helper',{cookie:cookies.a}],['/helper',{origin}],['/unknown',{}]]) {
+    const socket = new WebSocket(first.replace('http:','ws:')+path,{headers});
+    await assert.rejects(once(socket,'open'));
   }
   const issue = async () => (await call('/helper/code',{})).code;
   const providers = () => call('/providers');
