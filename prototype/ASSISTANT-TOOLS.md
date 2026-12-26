@@ -47,7 +47,7 @@ news scraping or LLM loop was started.
 ## Checks
 
 `npm run check:assistant` includes `assistant-tools.test.mjs`: real LangChain tool
-execution against an isolated SQLite database, member isolation, private-data
+execution against an isolated in-memory database, member isolation, private-data
 exclusion, eligible-swap arithmetic, year/week mismatch handling, missing values,
 card escaping and unchanged roster data. Provider invocation is a test double;
 these checks incur no model fees and do not establish real Gemini answer quality.

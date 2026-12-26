@@ -23,7 +23,7 @@ Configure the following in ignored `.env.local` (environment values take priorit
 | PLAYBOOK_ASSISTANT_USER_SHARE | 20 | each user may use 1/share of each window |
 
 One in-flight request per user remains mandatory. Daily windows use UTC; minute
-windows use fixed clock minutes. SQLite reserves all request quotas in one
+windows use fixed clock minutes. Postgres reserves all request quotas in one
 transaction before provider invocation. Rejected reservations spend no requests;
 provider failures consume their reservation to prevent retry storms. Daily and
 minute usage survives server restarts. Concurrency limits are process-local:

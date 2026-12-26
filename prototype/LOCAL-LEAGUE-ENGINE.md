@@ -88,18 +88,18 @@ The server now loads ignored `.env.local` on startup, without printing values. `
 - `MFA_ENCRYPTION_KEY` must be a stable, securely provisioned 32-byte key encoded as 64 hex characters. Without it enrollment is unavailable. MFA secrets are encrypted with AES-256-GCM. Enrollment requires the current password and an authenticator confirmation. Login, password changes and disabling MFA require fresh codes when enabled. Enrollment/disable/password changes revoke sessions. ADMIN login and ADMIN APIs require enrollment when `NODE_ENV=production`.
 - TOTP uses six-digit SHA-1 codes and 30-second steps, with a one-step clock tolerance and replay rejection. Verified against the public [RFC 6238 test vectors](https://datatracker.ietf.org/doc/html/rfc6238). Recovery token choices follow the [OWASP recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html). These checks are not a complete security audit.
 
-No real encryption key, provider token, account, email or paid subscription was created/configured. Lost-authenticator recovery/backup codes, hardened delivery operations and independent security review remain required before public launch. Back up the encryption key separately; rotating/loss of it without migration prevents decrypting enrolled authenticators. Request counters now persist in SQLite across restarts, but there is still no PostgreSQL/shared multi-instance deployment.
+No real encryption key, provider token, account, email or paid subscription was created/configured. Lost-authenticator recovery/backup codes, hardened delivery operations and independent security review remain required before public launch. Back up the encryption key separately; rotating/loss of it without migration prevents decrypting enrolled authenticators. Accounts, leagues and request counters live in Postgres and can be shared by several app servers.
 
 ## Backups and verification
 
 From `prototype/`:
 
 ```powershell
-node scripts/database-backup.mjs backup data/playbook.sqlite data/backups/snapshot.sqlite
-node scripts/database-backup.mjs restore-new data/backups/snapshot.sqlite data/restored.sqlite
+node scripts/database-backup.mjs backup data/postgres data/backups/snapshot.tar.gz
+node scripts/database-backup.mjs restore-new data/backups/snapshot.tar.gz data/restored
 ```
 
-The backup uses SQLite `VACUUM INTO` to capture a consistent snapshot, including WAL-backed writes, and validates integrity/foreign keys. Existing files are never overwritten. Restore targets a new database path: stop the app and point `DATABASE_PATH` at the restored file before restarting. Backups contain private account/league data; keep them in private storage. No real project database backup or restoration was executed during development.
+Stop the app first; the command refuses to run while the database is open. Each snapshot is loaded into a throwaway database to check it. Existing files are never overwritten. Restore creates a new folder: point `DATABASE_PATH` at it before restarting. Backups contain private account/league data; keep them in private storage. No real project database backup or restoration was executed during development.
 
 All eight checks passed: `check`, `check:api`, `check:workspace`, `check:engine`, `check:identity`, `check:assistant`, `check:backup`, `check:ui`. Integration fixtures are isolated/in-memory or disposable temporary databases. UI checks execute the real HTML renderers with mocked requests; browser layout, real multi-browser UX, production load and external providers remain unverified. No external mail/AI/data requests were made by these checks. No commit, push, deployment or model job ran.
 

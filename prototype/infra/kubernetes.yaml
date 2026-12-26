@@ -1,4 +1,5 @@
 # Single-instance local/staging scaffold. NOT a horizontally scalable deployment.
+# Needs a Postgres server and a secret: kubectl create secret generic playbook-database --from-literal=url=postgres://...
 # Set a real HTTPS PUBLIC_ORIGIN and image before applying. No deployment performed.
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -29,12 +30,23 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
+      initContainers:
+        - name: migrate
+          image: playbook:local
+          command: ["node", "scripts/migrate.mjs"]
+          env:
+            - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: playbook-database, key: url}}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
       containers:
         - name: web
           image: playbook:local
           ports: [{containerPort: 4173}]
           env:
             - {name: NODE_ENV, value: production}
+            - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: playbook-database, key: url}}}
             - {name: PUBLIC_ORIGIN, value: "https://playbook.example.invalid"}
           securityContext:
             allowPrivilegeEscalation: false

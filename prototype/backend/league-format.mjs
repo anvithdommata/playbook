@@ -16,8 +16,8 @@ export function leagueLimits(league){
  return {maxTeams:settings?.teams??12,rosterSize:(format?.rosterLimit??rosterLimit)+extra};
 }
 
-export function leagueFormat(one,league){
- const config=JSON.parse(one('SELECT config FROM league_formats WHERE league=?',league)?.config||'{"kicker":false,"defense":false,"irSlots":0}');
+export async function leagueFormat(one,league){
+ const config=JSON.parse((await one('SELECT config FROM league_formats WHERE league=?',league))?.config||'{"kicker":false,"defense":false,"irSlots":0}');
  const startingSlots={...baseSlots,...(config.kicker?{K:['K']}:{}),...(config.defense?{DEF:['DEF']}: {})};
  const reserveSlots=Object.fromEntries(Array.from({length:config.irSlots},(_,i)=>['IR'+(i+1),['QB','RB','WR','TE','K','DEF']]));
  return {config,startingSlots,reserveSlots,slots:{...startingSlots,...reserveSlots},rosterLimit,reserveCountsTowardRosterLimit:true,scoringConfig:{offense:'fixed-ppr-v1',kicker:config.kicker?specialWeights.K:null,defense:config.defense?{...specialWeights.DEF,pointsAllowedBands:[[0,10],[6,7],[13,4],[20,1],[27,0],[34,-1],[1000,-4]]}:null},reserveEligibility:'week-specific audited manager authorization; not official injury validation'};

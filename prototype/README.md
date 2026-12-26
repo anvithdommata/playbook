@@ -9,7 +9,7 @@ Desktop-first fantasy football platform in local development. Users choose the o
 
 ## Run
 
-Requires Node 22.13+ with `node:sqlite`. From this directory run `npm start`, then open http://127.0.0.1:4173. The compiled frontend is checked in; no install is needed to preview it. To rebuild Bklit/Motion, use `npm ci` then `npm run build`.
+Requires Node 22.13+. From this directory run `npm ci` once, then `npm start`, then open http://127.0.0.1:4173. The compiled frontend is checked in. To rebuild Bklit/Motion, use `npm run build`.
 
 ## Working local slice
 
@@ -22,7 +22,7 @@ Requires Node 22.13+ with `node:sqlite`. From this directory run `npm start`, th
 - Shared account-league snake drafts with clocks, private queues, timeout picks, pause/resume/undo and roster population; the separate local six-team practice draft remains available.
 - Native round-robin seasons, fixed-PPR scoring from attributed/versioned manager stat imports, source rollback, standings, two/four-team playoffs, archives/export and season rollover.
 - Deadline-driven contingent FAAB claims, in-app notifications, message reporting/hiding, audited commissioner roster corrections, private tiers/notes and printable workspace.
-- ADMIN catalog imports and consistent SQLite backup/restore-to-new-file tooling. No current catalog/feed or email service was provisioned.
+- ADMIN catalog imports and checked backup/restore-to-new-folder tooling. No current catalog/feed or email service was provisioned.
 - ADMIN configuration drafts, sandbox league records and audit trail. These do not fine-tune or publish models yet.
 
 Read [LOCAL-LEAGUE-ENGINE.md](LOCAL-LEAGUE-ENGINE.md) for native engine workflows, supported formats, service contracts and known gaps. Read [LOCAL-PLATFORM.md](LOCAL-PLATFORM.md) for account setup, security boundaries and infrastructure. Read [platform-direction.md](../research/platform-direction.md) for the full remaining product plan.
@@ -35,9 +35,10 @@ Read [LOCAL-LEAGUE-ENGINE.md](LOCAL-LEAGUE-ENGINE.md) for native engine workflow
 - `npm run check:engine`: drafts, schedules/scoring/playoffs/archives, waivers, catalog and moderation.
 - `npm run check:identity`: verification/recovery, session revocation and MFA test vectors/replay.
 - `npm run check:backup`: isolated snapshot/restore and overwrite refusal.
+- `npm run check:postgres`: two app servers racing on one real Postgres (needs `TEST_DATABASE_URL`).
 - `npm run check:ui`: real renderer branches/escaping without a browser.
 - `node scripts/simulate-users.mjs 12`: disposable concurrent participant journeys in an in-memory database on port 4318. Not a production capacity benchmark.
-- `docker compose config --quiet`: Compose validation. Docker engine was unavailable, so image/runtime checks remain unverified. Kubernetes scaffold has not been deployed or cluster-tested.
+- `docker compose config --quiet`: Compose validation.  Kubernetes scaffold has not been deployed or cluster-tested.
 
 ## Boundaries
 

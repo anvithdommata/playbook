@@ -157,7 +157,7 @@ function clientNetwork(ip) {
   }
   return groups.slice(0, 4).join(':');
 }
-export function createApi(
+export async function createApi(
   db,
   {
     bucketCap = 50000,
@@ -189,7 +189,7 @@ export function createApi(
     const feed = await footballFeed.get().catch(() => null);
     const season = Number(feed?.season) || new Date().getUTCFullYear(),
       week = Math.min(18, Math.max(1, Number(feed?.week) || 18));
-    const catalog = readPredictionCatalog(db),
+    const catalog = await readPredictionCatalog(db),
       name = (s) =>
         String(s || '')
           .toLowerCase()
@@ -213,10 +213,10 @@ export function createApi(
   const idleMs = Number(process.env.SESSION_IDLE_MS || 7200000);
   if (!Number.isSafeInteger(idleMs) || idleMs <= 0) throw Error('Invalid SESSION_IDLE_MS');
   let nextPurge = 0;
-  function sessionUser(token, now) {
+  async function sessionUser(token, now) {
     if (!token) return null;
     const hash = sha(token);
-    const user = one(
+    const user = await one(
       `SELECT u.*,s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id
    WHERE s.hash=? AND s.expires>? AND (s.last_seen IS NULL OR s.last_seen>?)`,
       hash,
@@ -224,7 +224,7 @@ export function createApi(
       now - idleMs,
     );
     if (user && (user.last_seen === null || now - user.last_seen >= 60000)) {
-      run('UPDATE sessions SET last_seen=? WHERE hash=?', now, hash);
+      await run('UPDATE sessions SET last_seen=? WHERE hash=?', now, hash);
     }
     return user;
   }
@@ -263,9 +263,7 @@ export function createApi(
   const fail = (status, message, code = statusCodes[status]) => {
     throw Object.assign(new Error(message), { status, code });
   };
-  const one = (sql, ...args) => db.prepare(sql).get(...args),
-    all = (sql, ...args) => db.prepare(sql).all(...args),
-    run = (sql, ...args) => db.prepare(sql).run(...args);
+  const { one, all, run, transaction } = db;
   const audit = (actor, action, detail) =>
     run(
       'INSERT INTO audit(actor,action,detail,created,league) VALUES(?,?,?,?,?)',
@@ -275,18 +273,7 @@ export function createApi(
       Date.now(),
       detail?.league ?? null,
     );
-  const transaction = (fn) => {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = fn();
-      db.exec('COMMIT');
-      return result;
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
-  };
-  const index = createCatalogIndex(db);
+  const index = await createCatalogIndex(db);
   const workspace = createLeagueWorkspace(db, {
     index,
     one,
@@ -418,7 +405,7 @@ export function createApi(
       fail(503, 'Sleeper trending data is unavailable right now.');
     }
     const bySleeper = new Map(
-      readPredictionCatalog(db)
+      (await readPredictionCatalog(db))
         .filter((p) => p.sleeperId)
         .map((p) => [String(p.sleeperId), p.id]),
     );
@@ -430,7 +417,7 @@ export function createApi(
 
   async function getPublicFootball({ send }) {
     const feed = await footballFeed.get();
-    const identities = readPredictionCatalog(db)
+    const identities = (await readPredictionCatalog(db))
       .filter((p) => SAMPLE_TEAMS.includes(p.team))
       .map(({ id, sleeperId, position, team }) => ({ id, sleeperId, position, team }));
     return send(200, { ...feed, identities });
@@ -438,14 +425,14 @@ export function createApi(
 
   async function ensureDevPreviewUser(role) {
     const email = role === 'ADMIN' ? 'admin@local.playbook' : 'user@local.playbook';
-    const account = one('SELECT * FROM users WHERE email=?', email);
+    const account = await one('SELECT * FROM users WHERE email=?', email);
     if (account && account.role === role && account.verified) return account;
     const password = await hashPassword(randomBytes(32).toString('hex'));
     if (account) {
-      run('UPDATE users SET role=?, verified=1, password=? WHERE id=?', role, password, account.id);
+      await run('UPDATE users SET role=?, verified=1, password=? WHERE id=?', role, password, account.id);
       return one('SELECT * FROM users WHERE email=?', email);
     }
-    run(
+    await run(
       `INSERT INTO users(id,email,password,role,verified,created) VALUES(?,?,?,?,1,?)
        ON CONFLICT(email) DO UPDATE SET role=excluded.role, verified=1, password=excluded.password`,
       randomUUID(), email, password, role, Date.now(),
@@ -453,11 +440,11 @@ export function createApi(
     return one('SELECT * FROM users WHERE email=?', email);
   }
 
-  function issueDevSession(account, res, oldToken) {
+  async function issueDevSession(account, res, oldToken) {
     const session = randomBytes(32).toString('hex'), created = Date.now();
-    transaction(() => {
-      if (oldToken) run('DELETE FROM sessions WHERE hash=?', sha(oldToken));
-      run(
+    await transaction(async () => {
+      if (oldToken) await run('DELETE FROM sessions WHERE hash=?', sha(oldToken));
+      await run(
         'INSERT INTO sessions(hash,user_id,expires,created,last_seen) VALUES(?,?,?,?,?)',
         sha(session), account.id, created + 8 * 3600000, created, created,
       );
@@ -473,8 +460,8 @@ export function createApi(
     const payload = await body(req, route);
     if (payload.role !== 'ADMIN' && payload.role !== 'USER') fail(400, 'Choose ADMIN or USER');
     const account = await ensureDevPreviewUser(payload.role);
-    issueDevSession(account, res, token);
-    audit(account.id, 'dev_role_switch', { role: payload.role, from: user?.id ?? null });
+    await issueDevSession(account, res, token);
+    await audit(account.id, 'dev_role_switch', { role: payload.role, from: user?.id ?? null });
     return getAccount({ user: account, send });
   }
 
@@ -501,14 +488,13 @@ export function createApi(
     if (password.length < 8 || password.length > 128)
       fail(400, 'Use a password with 8–128 characters');
     const encoded = await hashPassword(password);
-    if (!one('SELECT id FROM users WHERE email=?', email))
-      run(
-        'INSERT INTO users(id,email,password,created) VALUES(?,?,?,?)',
-        randomUUID(),
-        email,
-        encoded,
-        now,
-      );
+    await run(
+      'INSERT INTO users(id,email,password,created) VALUES(?,?,?,?) ON CONFLICT(email) DO NOTHING',
+      randomUUID(),
+      email,
+      encoded,
+      now,
+    );
     return send(202, {
       message: identity.emailDelivery
         ? 'Registration received. Request a verification code from Account to verify your email.'
@@ -523,7 +509,7 @@ export function createApi(
         .toLowerCase(),
       password = String(payload.password || '');
     if (password.length > 128) fail(400, 'Invalid password');
-    const account = one('SELECT * FROM users WHERE email=?', email);
+    const account = await one('SELECT * FROM users WHERE email=?', email);
     const encoded = account?.password || '0'.repeat(32) + ':' + '0'.repeat(128);
     if (!(await checkPassword(password, encoded)) || !account)
       fail(401, 'Email or password is incorrect');
@@ -532,17 +518,17 @@ export function createApi(
         403,
         'Verify this local test account before signing in. Email delivery is not configured.',
       );
-    identity.checkSecondFactor(account, payload.code);
+    await identity.checkSecondFactor(account, payload.code);
     if (
       process.env.NODE_ENV === 'production' &&
       account.role === 'ADMIN' &&
-      !one('SELECT 1 FROM mfa WHERE owner=? AND enabled=1', account.id)
+      !await one('SELECT 1 FROM mfa WHERE owner=? AND enabled=1', account.id)
     )
       fail(403, 'Enroll ADMIN MFA before enabling production', 'ADMIN_MFA_REQUIRED');
     const session = randomBytes(32).toString('hex'),
       created = Date.now();
-    if (token) run('DELETE FROM sessions WHERE hash=?', sha(token));
-    run(
+    if (token) await run('DELETE FROM sessions WHERE hash=?', sha(token));
+    await run(
       'INSERT INTO sessions(hash,user_id,expires,created,last_seen) VALUES(?,?,?,?,?)',
       sha(session),
       account.id,
@@ -561,9 +547,9 @@ export function createApi(
     if (route === '/api/auth/logout-all') {
       if (!user && !isDevPreview()) fail(401, 'Sign in to use your account');
       await body(req, route);
-      const target = user || one('SELECT id FROM users WHERE email=?', 'user@local.playbook');
-      if (target) run('DELETE FROM sessions WHERE user_id=?', target.id);
-    } else if (token) run('DELETE FROM sessions WHERE hash=?', sha(token));
+      const target = user || await one('SELECT id FROM users WHERE email=?', 'user@local.playbook');
+      if (target) await run('DELETE FROM sessions WHERE user_id=?', target.id);
+    } else if (token) await run('DELETE FROM sessions WHERE hash=?', sha(token));
     res.setHeader(
       'Set-Cookie',
       `pb_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure ? '; Secure' : ''}`,
@@ -613,7 +599,7 @@ export function createApi(
     return send(
       200,
       buildPredictionInputs({
-        catalog: readPredictionCatalog(db),
+        catalog: await readPredictionCatalog(db),
         feed,
         season,
         week,
@@ -637,7 +623,7 @@ export function createApi(
 
   async function selectProvider({ req, route, user, send }) {
     const result = await assistant.selectProvider(user, await body(req, route));
-    audit(user.id, 'assistant.provider.select', result.active);
+    await audit(user.id, 'assistant.provider.select', result.active);
     return send(200, result);
   }
 
@@ -658,13 +644,13 @@ export function createApi(
     }
   }
 
-  function listLeagues({ user, send }) {
+  async function listLeagues({ user, send }) {
     return send(
       200,
-      all(
+      (await all(
         'SELECT l.*,m.faab FROM leagues l JOIN members m ON m.league_id=l.id WHERE m.user_id=?',
         user.id,
-      ).map((l) => ({
+      )).map((l) => ({
         ...l,
         settings: JSON.parse(l.settings),
         code: l.owner_id === user.id ? l.code : undefined,
@@ -682,8 +668,8 @@ export function createApi(
       fail(400, 'FAAB budget must be 0–10000');
     const id = randomUUID(),
       code = randomBytes(6).toString('hex');
-    transaction(() => {
-      run(
+    await transaction(async () => {
+      await run(
         'INSERT INTO leagues VALUES(?,?,?,?,?,0)',
         id,
         name,
@@ -691,39 +677,39 @@ export function createApi(
         code,
         JSON.stringify({ scoring: 'PPR', faab: budget, teams: 12 }),
       );
-      run('INSERT INTO members VALUES(?,?,?)', id, user.id, budget);
-      audit(user.id, 'league.create', { id });
+      await run('INSERT INTO members VALUES(?,?,?)', id, user.id, budget);
+      await audit(user.id, 'league.create', { id });
     });
     return send(201, { id, code });
   }
 
   async function joinLeague({ req, route, user, send }) {
     const payload = await body(req, route),
-      leagueRow = one(
+      leagueRow = await one(
         'SELECT * FROM leagues WHERE code=? AND simulation=0',
         String(payload.code || ''),
       );
     if (!leagueRow) fail(404, 'Invite code not found');
-    transaction(() => {
-      if (!one('SELECT 1 FROM members WHERE league_id=? AND user_id=?', leagueRow.id, user.id)) {
+    await transaction(async () => {
+      if (!await one('SELECT 1 FROM members WHERE league_id=? AND user_id=?', leagueRow.id, user.id)) {
         if (
-          one('SELECT 1 FROM drafts WHERE league=?', leagueRow.id) ||
-          one('SELECT 1 FROM seasons WHERE league=?', leagueRow.id)
+          await one('SELECT 1 FROM drafts WHERE league=?', leagueRow.id) ||
+          await one('SELECT 1 FROM seasons WHERE league=?', leagueRow.id)
         )
           fail(409, 'Membership is frozen after drafting or scheduling begins');
         if (
-          one('SELECT count(*) AS n FROM members WHERE league_id=?', leagueRow.id).n >=
+          (await one('SELECT count(*) AS n FROM members WHERE league_id=?', leagueRow.id)).n >=
           leagueLimits(leagueRow).maxTeams
         )
           fail(409, 'League is full');
-        run(
+        await run(
           'INSERT INTO members VALUES(?,?,?)',
           leagueRow.id,
           user.id,
           JSON.parse(leagueRow.settings).faab,
         );
       }
-    });
+    }, 'league:' + leagueRow.id);
     return send(200, { id: leagueRow.id });
   }
 
@@ -743,10 +729,10 @@ export function createApi(
     ['POST /api/leagues/join', joinLeague],
   ]);
 
-  function listSheets({ user, send }) {
+  async function listSheets({ user, send }) {
     return send(
       200,
-      all('SELECT name,players FROM sheets WHERE user_id=?', user.id).map((s) => ({
+      (await all('SELECT name,players FROM sheets WHERE user_id=?', user.id)).map((s) => ({
         ...s,
         players: JSON.parse(s.players),
       })),
@@ -764,7 +750,7 @@ export function createApi(
       payload.players.some((p) => typeof p !== 'string' || p.length > 60)
     )
       fail(400, 'Invalid cheat sheet');
-    run(
+    await run(
       'INSERT INTO sheets VALUES(?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET players=excluded.players',
       user.id,
       payload.name,
@@ -773,12 +759,12 @@ export function createApi(
     return send(200, { ok: true });
   }
 
-  function getOverview({ send }) {
+  async function getOverview({ send }) {
     return send(200, {
-      users: one('SELECT count(*) n FROM users').n,
-      leagues: one('SELECT count(*) n FROM leagues').n,
-      audit: all('SELECT action,detail,created FROM audit ORDER BY id DESC LIMIT 30'),
-      configs: all('SELECT version,config,created FROM model_configs ORDER BY id DESC LIMIT 10'),
+      users: (await one('SELECT count(*) n FROM users')).n,
+      leagues: (await one('SELECT count(*) n FROM leagues')).n,
+      audit: await all('SELECT action,detail,created FROM audit ORDER BY id DESC LIMIT 30'),
+      configs: await all('SELECT version,config,created FROM model_configs ORDER BY id DESC LIMIT 10'),
     });
   }
 
@@ -790,17 +776,17 @@ export function createApi(
       payload.notes.length > 2000
     )
       fail(400, 'Provide a version and notes');
-    transaction(() => {
-      if (one('SELECT 1 FROM model_configs WHERE version=?', payload.version))
+    await transaction(async () => {
+      if (await one('SELECT 1 FROM model_configs WHERE version=?', payload.version))
         fail(409, 'Version already exists');
-      run(
+      await run(
         'INSERT INTO model_configs(actor,version,config,created) VALUES(?,?,?,?)',
         user.id,
         payload.version,
         JSON.stringify({ notes: payload.notes, status: 'DRAFT_NOT_TRAINED' }),
         now,
       );
-      audit(user.id, 'model.config.draft', { version: payload.version });
+      await audit(user.id, 'model.config.draft', { version: payload.version });
     });
     return send(201, { status: 'DRAFT_NOT_TRAINED' });
   }
@@ -809,9 +795,9 @@ export function createApi(
     const payload = await body(req, route),
       n = Number(payload.teams ?? 12);
     if (!Number.isInteger(n) || n < 2 || n > 12) fail(400, 'Use 2–12 teams');
-    const result = transaction(() => {
+    const result = await transaction(async () => {
       const id = randomUUID();
-      run(
+      await run(
         'INSERT INTO leagues VALUES(?,?,?,?,?,1)',
         id,
         'Simulation ' + new Date(now).toISOString(),
@@ -819,8 +805,8 @@ export function createApi(
         randomBytes(6).toString('hex'),
         JSON.stringify({ scoring: 'PPR', faab: 100, teams: n }),
       );
-      run('INSERT INTO members VALUES(?,?,?)', id, user.id, 100);
-      audit(user.id, 'simulation.create', { id, teams: n });
+      await run('INSERT INTO members VALUES(?,?,?)', id, user.id, 100);
+      await audit(user.id, 'simulation.create', { id, teams: n });
       return {
         id,
         teams: n,
@@ -901,9 +887,9 @@ export function createApi(
         const worker = { lastTickAt, ok: tickOK && Date.now() - lastTickAt <= 30000 };
         let ok = false;
         try {
-          ok = !!one('SELECT 1 AS ok').ok && worker.ok;
+          ok = !!(await one('SELECT 1 AS ok')).ok && worker.ok;
         } catch {}
-        return send(ok ? 200 : 503, { ok, storage: 'sqlite-single-instance', worker });
+        return send(ok ? 200 : 503, { ok, storage: db.embedded ? 'postgres-embedded' : 'postgres', worker });
       }
       if (!['GET', 'HEAD'].includes(method)) {
         if (!acceptsOrigin(req.headers.origin)) fail(403, 'Request origin rejected', 'ORIGIN_REJECTED');
@@ -913,7 +899,7 @@ export function createApi(
       const now = Date.now();
       rateLimit(req, route, now);
       const token = /(?:^|;\s*)pb_session=([a-f0-9]+)/.exec(req.headers.cookie || '')?.[1];
-      let user = sessionUser(token, now);
+      let user = await sessionUser(token, now);
       const researchRoute = playerResearchRoute.exec(route);
       if (researchRoute && method === 'GET') {
         if ([...url.searchParams.keys()].some((k) => !['season', 'week'].includes(k)))
@@ -929,7 +915,7 @@ export function createApi(
         : !publicHandler;
       if (preview && !user && needsSession) {
         user = await ensureDevPreviewUser('USER');
-        issueDevSession(user, res, token);
+        await issueDevSession(user, res, token);
       }
       const request = { req, res, route, url, user, token, now, send };
       if (publicHandler) return await publicHandler(request);
@@ -943,7 +929,7 @@ export function createApi(
       if (
         route.startsWith('/api/admin') &&
         process.env.NODE_ENV === 'production' &&
-        !one('SELECT 1 FROM mfa WHERE owner=? AND enabled=1', user.id)
+        !await one('SELECT 1 FROM mfa WHERE owner=? AND enabled=1', user.id)
       )
         fail(403, 'ADMIN MFA enrollment required', 'ADMIN_MFA_REQUIRED');
       const accountHandler = accountRoutes.get(key);
@@ -966,16 +952,28 @@ export function createApi(
     }
   };
   let lastTickAt = null,
-    tickOK = false;
-  api.tick = () => {
-    lastTickAt = Date.now();
-    tickOK = false;
-    if (lastTickAt >= nextPurge) {
-      run('DELETE FROM sessions WHERE expires<=? OR last_seen<=?', lastTickAt, lastTickAt - idleMs);
-      nextPurge = lastTickAt + 60000;
+    tickOK = false,
+    ticking = null;
+  async function runTick() {
+    const now = Date.now();
+    try {
+      if (now >= nextPurge) {
+        await run('DELETE FROM sessions WHERE expires<=? OR last_seen<=?', now, now - idleMs);
+        nextPurge = now + 60000;
+      }
+      await engine.tick();
+      tickOK = true;
+    } catch (error) {
+      tickOK = false;
+      throw error;
+    } finally {
+      lastTickAt = Date.now();
     }
-    engine.tick();
-    tickOK = true;
-  };
+  }
+  /** Runs due league work. A call made while one is running waits for that one. */
+  api.tick = () =>
+    (ticking ??= runTick().finally(() => {
+      ticking = null;
+    }));
   return api;
 }

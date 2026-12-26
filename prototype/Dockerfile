@@ -1,11 +1,12 @@
 FROM node:22-bookworm-slim
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=4173 DATABASE_PATH=/app/data/playbook.sqlite
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=4173
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --chown=node:node server.mjs ./
 COPY --chown=node:node backend ./backend
 COPY --chown=node:node dist ./dist
+COPY --chown=node:node scripts/migrate.mjs scripts/import-sqlite.mjs ./scripts/
 RUN mkdir /app/data && chown node:node /app/data
 USER node
 EXPOSE 4173

@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from './backend/db.mjs';
 import {createPlayerResearch,normalizeResearchStats} from './backend/player-research.mjs';
-const db=new DatabaseSync(':memory:');
-db.exec('CREATE TABLE player_catalog(id TEXT,name TEXT,position TEXT,team TEXT);CREATE TABLE player_identity(player TEXT,sleeper TEXT,espn TEXT);');
-db.prepare('INSERT INTO player_catalog VALUES(?,?,?,?)').run('love','Jordan Love','QB','GB');db.prepare('INSERT INTO player_identity VALUES(?,?,?)').run('love','6804','4036378');
+const db=await openDatabase(':memory:');
+await db.run('INSERT INTO player_catalog(id,name,position,team) VALUES(?,?,?,?)','love','Jordan Love','QB','GB');await db.run('INSERT INTO player_identity(player,sleeper,espn) VALUES(?,?,?)','love','6804','4036378');
 const stamp=Date.parse('2026-10-30T03:00:00Z'),calls=[];
 const weekly={1:{player_id:'6804',season:'2026',season_type:'regular',week:1,game_id:'sleeper1',team:'GB',opponent:'MIN',stats:{pts_ppr:0,pass_yd:0,pass_cmp:0},updated_at:stamp-100000},2:{player_id:'6804',season:'2026',season_type:'regular',week:2,game_id:'sleeper2',team:'GB',opponent:'CAR',stats:{pts_ppr:20,pass_td:2,pass_yd:300},updated_at:stamp},3:{player_id:'WRONG',season:'2026',season_type:'regular',week:3,stats:{pts_ppr:999}},9:{player_id:'6804',season:'2026',season_type:'regular',week:9,stats:{pts_ppr:888}}};
 const schedule={season:{year:2026},byeWeek:14,events:[{id:'espn1',date:'2026-09-13T20:25Z',week:{number:1},season:{year:2026},competitions:[{competitors:[{team:{abbreviation:'GB'},homeAway:'away'},{team:{abbreviation:'MIN'},homeAway:'home'}]}],status:{type:{completed:true,state:'post'}}}]};
@@ -22,4 +21,4 @@ try{
  const unavailable=await createPlayerResearch({db,fetcher:async()=>{throw Error('offline')},readPlayerMap:async()=>({time:stamp,players:{6804:{player_id:'WRONG',position:'QB',number:99}}}),now:()=>stamp}).get('love',{season:2026,week:8});
  assert.equal(unavailable.player.number,null);assert.equal(unavailable.current.actual,null);assert.equal(unavailable.history.length,0);assert(unavailable.missing.includes('Weekly stats unavailable'));
  console.log('PASS player research exact identities/year/week, raw stats and zero/missing, profile sanitization, schedule, news attribution and source cache/coalescing.');
-}finally{db.close()}
+}finally{await db.close()}

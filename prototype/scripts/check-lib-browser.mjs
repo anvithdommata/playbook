@@ -1,7 +1,7 @@
 // Shared, portable browser-check helpers (repo playwright-core only; no machine-specific imports).
 // Browser: CHROME_PATH, else installed Chrome, else Edge.
 // App: PLAYBOOK_URL reuses a running server; otherwise the real server.mjs starts on a free port
-// with a throwaway SQLite file in the OS temp folder (never prototype/data).
+// with a throwaway database in the OS temp folder (never prototype/data).
 import {chromium} from 'playwright-core';
 import {spawn} from 'node:child_process';
 import {mkdtemp, rm} from 'node:fs/promises';
@@ -36,7 +36,7 @@ export async function startApp() {
       ...process.env,
       PORT: String(port),
       HOST: '127.0.0.1',
-      DATABASE_PATH: path.join(dir, 'check.sqlite'),
+      DATABASE_PATH: path.join(dir, 'postgres'),
       NODE_NO_WARNINGS: '1',
       PLAYBOOK_DEV_PREVIEW_AUTH: process.env.PLAYBOOK_DEV_PREVIEW_AUTH ?? 'false',
     },

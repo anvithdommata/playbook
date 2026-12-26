@@ -4,19 +4,27 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import {existsSync} from 'node:fs';
+import {dataPath} from './backend/data-path.mjs';
+import {importSqlite} from './scripts/import-sqlite.mjs';
 import {openDatabase} from './backend/db.mjs';
 import {createApi} from './backend/api.mjs';
 try{process.loadEnvFile(fileURLToPath(new URL('./.env.local',import.meta.url)));}catch(error){if(error.code!=='ENOENT')throw error;}
 const root=path.resolve(fileURLToPath(new URL('./dist/',import.meta.url))),port=Number(process.env.PORT||4173),host=process.env.HOST||'127.0.0.1';
 const origin=process.env.PUBLIC_ORIGIN||`http://127.0.0.1:${port}`;
 if(process.env.NODE_ENV==='production'&&(!process.env.PUBLIC_ORIGIN?.startsWith('https://')))throw new Error('Production requires an HTTPS PUBLIC_ORIGIN');
-const db=openDatabase();
+const db=await openDatabase();
+// First start after the move from SQLite: bring the old local data across. The old file is only read.
+const oldFile=dataPath('playbook.sqlite');
+if(db.embedded&&!process.env.DATABASE_PATH&&existsSync(oldFile)&&!await db.one('SELECT 1 FROM users LIMIT 1'))
+ console.log('Imported',await importSqlite(db,oldFile),'rows from',oldFile);
 const isLoopback=['127.0.0.1','localhost','::1'].includes(host);
 const devPreviewAuth=process.env.NODE_ENV!=='production'&&isLoopback&&process.env.PLAYBOOK_DEV_PREVIEW_AUTH!=='false';
 const allowLoopbackOrigins=process.env.NODE_ENV!=='production'&&!process.env.PUBLIC_ORIGIN;
-const api=createApi(db,{origin,secure:origin.startsWith('https://'),sendMail:emailDeliveryFromEnv(),devPreviewAuth,allowLoopbackOrigins});
-// Single-instance durable deadlines are replayed after restart from SQLite.
-function tick(){try{api.tick();}catch(e){console.error('League worker failed:',e.code||e.name);}}
+const api=await createApi(db,{origin,secure:origin.startsWith('https://'),sendMail:emailDeliveryFromEnv(),devPreviewAuth,allowLoopbackOrigins});
+// Deadlines live in the database, so work that came due while the app was down runs at the next start.
+let working=null;
+function tick(){working??=api.tick().catch(e=>console.error('League worker failed:',e.code||e.name)).finally(()=>{working=null});}
 tick();
 const worker=setInterval(tick,1000);worker.unref();
 const stopHeartbeat=startHeartbeatTransport({url:process.env.FALLBACK_COORDINATOR_URL,token:process.env.FALLBACK_INGEST_TOKEN});
@@ -45,10 +53,9 @@ function shutdown(){
  stopping=true;
  setTimeout(()=>process.exit(1),14000).unref();
  server.close(async()=>{
-  await Promise.allSettled(inFlight);
-  try{db.exec('PRAGMA wal_checkpoint(TRUNCATE)')}
-  catch(error){console.error('Checkpoint failed',error.code);process.exitCode=1}
-  finally{db.close()}
+  await Promise.allSettled([...inFlight,working]);
+  try{await db.close()}
+  catch(error){console.error('Database close failed',error.code);process.exitCode=1}
  });
  clearInterval(worker);
  stopHeartbeat();

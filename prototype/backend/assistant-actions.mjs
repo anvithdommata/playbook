@@ -33,26 +33,25 @@ function slotFor(input,slots,position,lineupRows){
  * league: {id, week, context} where context is the assistant league context (roster, lineup, slots, faabRemaining, lockState).
  * Returns {proposals, problems}. Each proposal carries the exact browser request.
  */
-export function planActions(db,user,league,actions,{now=()=>Date.now()}={}){
- const rosterPositions=createCatalogIndex(db).all();
+export async function planActions(db,user,league,actions,{now=()=>Date.now()}={}){
+ const rosterPositions=(await createCatalogIndex(db)).all();
  const problems=[],proposals=[];
  if(!league?.context){if(actions?.length)problems.push('Select a saved league in the assistant so I can prepare changes.');return {proposals,problems};}
  const list=(Array.isArray(actions)?actions:[]).filter(a=>a&&ACTION_TYPES.includes(a.type)).slice(0,MAX_ACTIONS);
  const {id:leagueId,week,context}=league;
- const one=(sql,...a)=>db.prepare(sql).get(...a),all=(sql,...a)=>db.prepare(sql).all(...a);
- const exists=name=>!!one("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",name);
- const catalog=exists('player_catalog')?all('SELECT id,name,position,team FROM player_catalog'):[];
+ const one=async (sql,...a)=>await db.one(sql, ...a),all=async (sql,...a)=>await db.all(sql, ...a);
+ const catalog=await all('SELECT id,name,position,team FROM player_catalog');
  const known=id=>catalog.find(p=>p.id===id)||context.roster.find(p=>p.id===id);
- const members=all('SELECT user_id FROM members WHERE league_id=? ORDER BY user_id',leagueId).map(m=>m.user_id);
+ const members=(await all('SELECT user_id FROM members WHERE league_id=? ORDER BY user_id',leagueId)).map(m=>m.user_id);
  const label=id=>`Team ${members.indexOf(id)+1}`;
- const rosterOf=owner=>all('SELECT player FROM ownership WHERE league_id=? AND user_id=?',leagueId,owner).map(r=>({id:r.player,name:known(r.player)?.name||r.player,position:known(r.player)?.position||rosterPositions[r.player]||null}));
+ const rosterOf=async owner=>(await all('SELECT player FROM ownership WHERE league_id=? AND user_id=?',leagueId,owner)).map(r=>({id:r.player,name:known(r.player)?.name||r.player,position:known(r.player)?.position||rosterPositions[r.player]||null}));
  const mine=context.roster;
  const {rosterSize}=leagueLimits({format:context});
  // League rule: a player in any open week's lineup must be benched before a drop or trade.
- const started=new Set(exists('league_weeks')?all('SELECT x.player FROM lineups x JOIN league_weeks w ON w.league=x.league AND w.week=x.week WHERE x.league=? AND w.locks_at>?',leagueId,now()).map(r=>r.player):[]);
+ const started=new Set((await all('SELECT x.player FROM lineups x JOIN league_weeks w ON w.league=x.league AND w.week=x.week WHERE x.league=? AND w.locks_at>?',leagueId,now())).map(r=>r.player));
  const startedNames=list=>list.filter(p=>started.has(p.id)).map(p=>p.name);
 
- let lineupRows=exists('lineups')?all('SELECT player,slot FROM lineups WHERE league=? AND owner=? AND week=? ORDER BY player',leagueId,user.id,week):[];
+ let lineupRows=await all('SELECT player,slot FROM lineups WHERE league=? AND owner=? AND week=? ORDER BY player',leagueId,user.id,week);
  const expected=lineupRows.map(r=>({...r}));
  const lineupChanges=[];
 
@@ -81,7 +80,7 @@ export function planActions(db,user,league,actions,{now=()=>Date.now()}={}){
    const pool=catalog.length?catalog:Object.keys(rosterPositions).map(id=>({id,name:id,position:rosterPositions[id]}));
    const p=pick(a.player,pool);if(!p){problems.push(`I couldn't find a player named "${String(a.player||'').slice(0,40)}".`);continue}
    if(!Object.hasOwn(rosterPositions,p.id)){problems.push(`${p.name} isn't in this league's player pool yet.`);continue}
-   if(one('SELECT 1 FROM ownership WHERE league_id=? AND player=?',leagueId,p.id)){problems.push(`${p.name} is already on a roster in this league.`);continue}
+   if(await one('SELECT 1 FROM ownership WHERE league_id=? AND player=?',leagueId,p.id)){problems.push(`${p.name} is already on a roster in this league.`);continue}
    const bid=Number(a.bid??0);
    if(!Number.isInteger(bid)||bid<0){problems.push('FAAB bids must be whole dollars, $0 or more.');continue}
    if(bid>context.faabRemaining){problems.push(`A $${bid} bid is more than your remaining $${context.faabRemaining} FAAB.`);continue}
@@ -98,7 +97,7 @@ export function planActions(db,user,league,actions,{now=()=>Date.now()}={}){
   if(a.type==='trade_offer'){
    const m=/^team\s*(\d{1,2})$/i.exec(String(a.team||'').trim());const recipient=m?members[Number(m[1])-1]:null;
    if(!recipient||recipient===user.id){problems.push(`Tell me which team to send the offer to (Team 1–${members.length}, not your own).`);continue}
-   const theirs=rosterOf(recipient);
+   const theirs=await rosterOf(recipient);
    const give=(Array.isArray(a.give)?a.give:[]).slice(0,4).map(n=>pick(n,mine)),take=(Array.isArray(a.receive)?a.receive:[]).slice(0,4).map(n=>pick(n,theirs));
    if(!give.length||!take.length){problems.push('A trade offer needs at least one player on each side.');continue}
    if(give.some(x=>!x)){problems.push('One of the players you would give is not on your roster.');continue}

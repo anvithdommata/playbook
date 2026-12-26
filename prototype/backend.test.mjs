@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {openDatabase} from './backend/db.mjs';
 import {createApi} from './backend/api.mjs';
-const db=openDatabase(':memory:');const origin='http://127.0.0.1:4319',handler=createApi(db,{origin});
+const db=await openDatabase(':memory:');const origin='http://127.0.0.1:4319',handler=await createApi(db,{origin});
 const server=http.createServer((q,s)=>handler(q,s,new URL(q.url,origin)));await new Promise(r=>server.listen(4319,'127.0.0.1',r));
 async function call(path,data,cookie='',otherOrigin=origin){const r=await fetch(origin+'/api'+path,{method:data===undefined?'GET':'POST',headers:{'Content-Type':'application/json',Origin:otherOrigin,Cookie:cookie},body:data===undefined?undefined:JSON.stringify(data)});return {status:r.status,body:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]}}
 try{
@@ -10,14 +10,14 @@ try{
  assert.equal((await call('/auth/register',{email:'short@example.test',password:'1234567'})).status,400);
  assert.equal((await call('/admin/overview')).status,401);
  assert.equal((await call('/auth/register',{email:'one@example.test',password,role:'ADMIN'})).status,202);
- assert.equal(db.prepare('SELECT role FROM users WHERE email=?').get('one@example.test').role,'USER');
+ assert.equal((await db.one('SELECT role FROM users WHERE email=?', 'one@example.test')).role,'USER');
  assert.equal((await call('/auth/login',{email:'one@example.test',password})).status,403);
- db.prepare('UPDATE users SET verified=1').run();
+ await db.run('UPDATE users SET verified=1');
  const first=await call('/auth/login',{email:'one@example.test',password});assert.equal(first.status,200);assert.match(first.cookie,/pb_session=/);
  assert.equal((await call('/admin/overview',undefined,first.cookie)).status,403);
  assert.equal((await call('/leagues',{name:'Forbidden'},first.cookie,'https://attacker.invalid')).status,403);
  const created=await call('/leagues',{name:'Test League',faab:100},first.cookie);assert.equal(created.status,201);
- await call('/auth/register',{email:'two@example.test',password});db.prepare('UPDATE users SET verified=1').run();const second=await call('/auth/login',{email:'two@example.test',password});
+ await call('/auth/register',{email:'two@example.test',password});await db.run('UPDATE users SET verified=1');const second=await call('/auth/login',{email:'two@example.test',password});
  assert.equal((await call('/leagues/'+created.body.id+'/claims',undefined,second.cookie)).status,404);
  assert.equal((await call('/leagues/join',{code:created.body.code},second.cookie)).status,200);
  assert.equal((await call('/leagues/'+created.body.id+'/claims',{player:'allen',bid:30},first.cookie)).status,201);
@@ -30,11 +30,11 @@ try{
  assert.equal((await call('/leagues/'+created.body.id+'/claims',{player:'allen',bid:1},first.cookie)).status,409);
  assert.equal((await call('/leagues/'+created.body.id+'/claims',{player:'reed',bid:101},first.cookie)).status,400);
  await call('/sheets',{name:'My board',players:['allen']},first.cookie);assert.equal((await call('/sheets',undefined,second.cookie)).body.length,0);
- db.prepare("UPDATE users SET role='ADMIN' WHERE email=?").run('one@example.test');
+ await db.run("UPDATE users SET role='ADMIN' WHERE email=?", 'one@example.test');
  assert.equal((await call('/admin/model-config',{version:'v-test',notes:'Test config'},first.cookie)).status,201);
  assert.equal((await call('/admin/model-config',{version:'v-test',notes:'Duplicate'},first.cookie)).status,409);
  assert.equal((await call('/admin/simulate',{teams:12},first.cookie)).body.simulation,true);
  assert.equal((await call('/admin/overview',undefined,first.cookie)).status,200);
  await call('/auth/logout',{},first.cookie);assert.equal((await call('/auth/me',undefined,first.cookie)).body.user,null);
  console.log('PASS: verification gate, role escalation protection, origin checks, league membership, private bids, concurrent claim settlement, FAAB budget, private cheat sheets, ADMIN drafts/sandboxes and session revocation.');
-}finally{await new Promise(r=>server.close(r));db.close()}
+}finally{await new Promise(r=>server.close(r));await db.close()}

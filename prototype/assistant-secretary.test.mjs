@@ -39,35 +39,35 @@ test('reply parsing accepts JSON, fenced JSON and plain text', () => {
  assert.equal(parseReply('{"answer":"x","actions":[1,2,3,4,5]}').actions.length,3);
 });
 
-test('each user gets 1/20 of the owner budget per 5 hours and per week; own keys are not counted', () => {
- const db=openDatabase(':memory:');let t=Date.parse('2026-11-10T00:00:00Z');
+test('each user gets 1/20 of the owner budget per 5 hours and per week; own keys are not counted', async () => {
+ const db=await openDatabase(':memory:');let t=Date.parse('2026-11-10T00:00:00Z');
  const b=createTokenBudget(db,{now:()=>t}),config={ownerTokens5h:20000,ownerTokensWeek:60000,userShare:20};
  assert.deepEqual(b.caps(config),{fiveHour:1000,week:3000});
- const id=b.reserve('u',600,config);b.settle(id,400);
- assert.throws(()=>b.reserve('u',700,config),e=>e.status===429&&/5-hour/.test(e.message));
- b.reserve('u',5000,config,{byo:true});
- assert.equal(b.usage('u',config).fiveHour.used,400,'own-key usage is excluded');
- assert.equal(b.usage('other',config).fiveHour.used,0,'budgets are per user');
- for(let i=0;i<5;i++){t+=5*3600000+1;b.settle(b.reserve('u',500,config),500)}
- assert.throws(()=>b.reserve('u',300,config),e=>e.status===429&&/weekly/.test(e.message));
- t+=7*86400000;assert.equal(b.usage('u',config).week.used,0);
- db.close();
+ const id=await b.reserve('u',600,config);await b.settle(id,400);
+ await assert.rejects(b.reserve('u',700,config),e=>e.status===429&&/5-hour/.test(e.message));
+ await b.reserve('u',5000,config,{byo:true});
+ assert.equal((await b.usage('u',config)).fiveHour.used,400,'own-key usage is excluded');
+ assert.equal((await b.usage('other',config)).fiveHour.used,0,'budgets are per user');
+ for(let i=0;i<5;i++){t+=5*3600000+1;await b.settle(await b.reserve('u',500,config),500)}
+ await assert.rejects(b.reserve('u',300,config),e=>e.status===429&&/weekly/.test(e.message));
+ t+=7*86400000;assert.equal((await b.usage('u',config)).week.used,0);
+ await db.close();
 });
 
 test('secretary: proposals are validated and the real league endpoints accept them', async () => {
- const db=openDatabase(':memory:'),server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin=`http://127.0.0.1:${server.address().port}`;
+ const db=await openDatabase(':memory:'),server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin=`http://127.0.0.1:${server.address().port}`;
  let reply={};const seen=[];
  const config={key:'test-only',model:'gemini-3.1-flash-lite',thinking:'low',maxOutputTokens:500,minuteRequestLimit:100,dailyRequestLimit:100,globalDailyRequestLimit:1000,ownerTokens5h:2000000,ownerTokensWeek:20000000,userShare:20};
  const cliProviders={enabled:true,checkAll:async()=>[{id:'codex',label:'Codex CLI',usable:true,models:[{id:'',label:'Default'}]}],clearCache:()=>{},call:async(_a,req)=>{seen.push({cli:true,req});return {text:JSON.stringify({answer:'From your CLI.',actions:[],clarify:null,offTopic:false}),usage:{input_tokens:900,output_tokens:90}}}};
- const api=createApi(db,{origin,assistantOptions:{cliProviders,readResearch:null,getConfig:async()=>config,readSnapshot:async()=>snapshot,invoke:async input=>{seen.push(input);return {text:JSON.stringify(reply),usage:{input_tokens:300,output_tokens:60}}}}});
+ const api=await createApi(db,{origin,assistantOptions:{cliProviders,readResearch:null,getConfig:async()=>config,readSnapshot:async()=>snapshot,invoke:async input=>{seen.push(input);return {text:JSON.stringify(reply),usage:{input_tokens:300,output_tokens:60}}}}});
  server.on('request',(q,s)=>api(q,s,new URL(q.url,origin)));
- const cookie={};for(const [i,id] of ['a','b'].entries()){const token=String(i+1).repeat(64);db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(id,id+'@example.test','unused','USER',1,Date.now());db.prepare('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),id,Date.now()+3600000);cookie[id]='pb_session='+token}
+ const cookie={};for(const [i,id] of ['a','b'].entries()){const token=String(i+1).repeat(64);await db.run('INSERT INTO users VALUES(?,?,?,?,?,?)', id,id+'@example.test','unused','USER',1,Date.now());await db.run('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)', createHash('sha256').update(token).digest('hex'),id,Date.now()+3600000);cookie[id]='pb_session='+token}
  const call=async(path,data,user='a')=>{const r=await fetch(origin+'/api'+path,{method:data===undefined?'GET':'POST',headers:{Cookie:cookie[user],Origin:origin,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return {status:r.status,body:await r.json()}};
  try{
   const l=(await call('/leagues',{name:'Secretary test'})).body;assert.equal((await call('/leagues/join',{code:l.code},'b')).status,200);
-  for(const p of ['allen','bijan','gibbs','cook','jefferson','chase','bowers','bigsby'])db.prepare('INSERT INTO ownership VALUES(?,?,?)').run(l.id,p,'a');
-  for(const p of ['wilson','mcbride','jackson'])db.prepare('INSERT INTO ownership VALUES(?,?,?)').run(l.id,p,'b');
-  db.prepare('INSERT INTO league_weeks VALUES(?,?,?)').run(l.id,9,Date.now()+86400000);
+  for(const p of ['allen','bijan','gibbs','cook','jefferson','chase','bowers','bigsby'])await db.run('INSERT INTO ownership VALUES(?,?,?)', l.id,p,'a');
+  for(const p of ['wilson','mcbride','jackson'])await db.run('INSERT INTO ownership VALUES(?,?,?)', l.id,p,'b');
+  await db.run('INSERT INTO league_weeks VALUES(?,?,?)', l.id,9,Date.now()+86400000);
   const start=[['allen','QB'],['bijan','RB1'],['gibbs','RB2'],['jefferson','WR1'],['chase','WR2'],['bowers','TE'],['cook','FLEX']];
   assert.equal((await call(`/leagues/${l.id}/lineup`,{week:9,lineup:start.map(([player,slot])=>({player,slot}))})).status,200);
   const ask=async(question,extra={})=>(await call('/assistant',{question,leagueId:l.id,week:9,...extra})).body;
@@ -76,10 +76,10 @@ test('secretary: proposals are validated and the real league endpoints accept th
   reply={answer:'Bigsby in, Cook out. Tap Confirm to save it.',actions:[{type:'lineup',player:'bigsbie',slot:'flex'}],clarify:null,offTopic:false};
   let r=await ask('put bigsby in my flex instead of cook');
   assert.equal(r.actions.length,1);assert.equal(r.actions[0].kind,'lineup');assert.match(r.actions[0].lines.join(' '),/Tank Bigsby: BENCH → FLEX/);
-  assert.equal(db.prepare("SELECT COUNT(*) n FROM lineups WHERE player='bigsby'").get().n,0,'nothing changes before Confirm');
+  assert.equal((await db.one("SELECT COUNT(*) n FROM lineups WHERE player='bigsby'")).n,0,'nothing changes before Confirm');
   const lineupReq=r.actions[0].request;assert.match(lineupReq.path,/^\/leagues\/[^/]+\/lineup$/);
   {const res=await call(lineupReq.path,lineupReq.body);assert.equal(res.status,200);}
-  assert.equal(db.prepare("SELECT slot FROM lineups WHERE player='bigsby' AND week=9").get().slot,'FLEX');
+  assert.equal((await db.one("SELECT slot FROM lineups WHERE player='bigsby' AND week=9")).slot,'FLEX');
   assert.equal((await call(lineupReq.path,lineupReq.body)).status,409,'a stale proposal is refused');
 
   // Waiver claim with FAAB and a drop.
@@ -114,22 +114,22 @@ test('secretary: proposals are validated and the real league endpoints accept th
   r=await ask('jefferson vs chase');assert.equal(r.ownModel,true);assert.equal(r.answer,'From your CLI.');
   assert.match(seen.at(-1).req.system,/fantasy football assistant/);
   assert.equal((await call('/assistant/status')).body.tokens.fiveHour.used,before);
- }finally{server.closeAllConnections();await new Promise(r=>server.close(r));db.close()}
+ }finally{server.closeAllConnections();await new Promise(r=>server.close(r));await db.close()}
 });
 
 test('cli mode keeps off-topic refusal, injection refusal, action confirmation and charts', async () => {
- const db=openDatabase(':memory:'),server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin=`http://127.0.0.1:${server.address().port}`;
+ const db=await openDatabase(':memory:'),server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin=`http://127.0.0.1:${server.address().port}`;
  let reply={};const seen=[];
  const config={key:'test-only',model:'gemini-3.1-flash-lite',thinking:'low',maxOutputTokens:700,minuteRequestLimit:5,dailyRequestLimit:25,globalDailyRequestLimit:100};
  const cliProviders={enabled:true,checkAll:async()=>[{id:'codex',label:'Codex CLI',usable:true,models:[{id:'',label:'Default'}]}],clearCache:()=>{},call:async(_a,req)=>{seen.push(req);return {text:JSON.stringify(reply),usage:{input_tokens:50,output_tokens:20}}}};
- const api=createApi(db,{origin,assistantOptions:{cliProviders,readResearch:null,getConfig:async()=>config,readSnapshot:async()=>snapshot}});
+ const api=await createApi(db,{origin,assistantOptions:{cliProviders,readResearch:null,getConfig:async()=>config,readSnapshot:async()=>snapshot}});
  server.on('request',(q,s)=>api(q,s,new URL(q.url,origin)));
- const token='9'.repeat(64);db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run('u','u@example.test','unused','USER',1,Date.now());db.prepare('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),'u',Date.now()+3600000);
+ const token='9'.repeat(64);await db.run('INSERT INTO users VALUES(?,?,?,?,?,?)', 'u','u@example.test','unused','USER',1,Date.now());await db.run('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)', createHash('sha256').update(token).digest('hex'),'u',Date.now()+3600000);
  const call=async(path,data)=>{const r=await fetch(origin+'/api'+path,{method:data===undefined?'GET':'POST',headers:{Cookie:'pb_session='+token,Origin:origin,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return {status:r.status,body:await r.json()}};
  try{
   const l=(await call('/leagues',{name:'CLI guardrails'})).body;
-  for(const p of ['allen','bijan','gibbs','cook','jefferson','chase','bowers','bigsby'])db.prepare('INSERT INTO ownership VALUES(?,?,?)').run(l.id,p,'u');
-  db.prepare('INSERT INTO league_weeks VALUES(?,?,?)').run(l.id,9,Date.now()+86400000);
+  for(const p of ['allen','bijan','gibbs','cook','jefferson','chase','bowers','bigsby'])await db.run('INSERT INTO ownership VALUES(?,?,?)', l.id,p,'u');
+  await db.run('INSERT INTO league_weeks VALUES(?,?,?)', l.id,9,Date.now()+86400000);
   const {SYSTEM_OWN}=await import('./backend/assistant-system.mjs');
   assert.equal((await call('/assistant/providers/select',{mode:'cli',provider:'codex'})).status,200);
   // Lexical off-topic and prompt-injection refusal (0 CLI calls).
@@ -150,7 +150,7 @@ test('cli mode keeps off-topic refusal, injection refusal, action confirmation a
   reply={answer:'Jefferson leads.',actions:[],clarify:null,offTopic:false};
   const cmp=(await call('/assistant',{question:'jefferson vs chase who u got',leagueId:l.id,week:9})).body;
   assert.equal(cmp.chart.type,'bars');assert.equal(cmp.chart.points.length,2);
- }finally{server.closeAllConnections();await new Promise(r=>server.close(r));db.close()}
+ }finally{server.closeAllConnections();await new Promise(r=>server.close(r));await db.close()}
 });
 
 test('the real LangChain prompt template formats the shared system prompt', async () => {

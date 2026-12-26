@@ -27,7 +27,7 @@ export function createPlayerResearch({db,footballFeed,fetcher=fetch,readPlayerMa
  return {async get(id,{season,week}={}){
   if(!Number.isInteger(season)||season<2000||season>2100||!Number.isInteger(week)||week<1||week>18)throw failure(400,'Choose a regular-season year and week');
   if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,60}$/.test(id))throw failure(404,'Player not found');
-  const p=db.prepare('SELECT c.id,c.name,c.position,c.team,i.sleeper,i.espn FROM player_catalog c LEFT JOIN player_identity i ON i.player=c.id WHERE c.id=?').get(id);
+  const p=await db.one('SELECT c.id,c.name,c.position,c.team,i.sleeper,i.espn FROM player_catalog c LEFT JOIN player_identity i ON i.player=c.id WHERE c.id=?',id);
   if(!p)throw failure(404,'Player not found');
   const missing=[],sources=[];
   const source=(provider,url,result,kind)=>{if(result)sources.push({provider,url,kind,asOf:result.asOf,retrievedAt:result.asOf,providerUpdatedAt:null,stale:!!result.stale,scoring:provider==='Sleeper'?'sleeper:pts_ppr':null});return result?.data??null};

@@ -14,9 +14,13 @@
     "check:identity": "node identity.test.mjs",
     "check:backup": "node backup.test.mjs",
     "check:ui": "node ui-render.test.mjs && node saved-fantasy.test.mjs && node logo-reveal.test.mjs && node stat-cards.test.mjs && node state-machine.test.mjs && node lineup-check.test.mjs",
-    "check:assistant": "node assistant.test.mjs && node assistant-tools.test.mjs && node assistant-tracing.test.mjs && node assistant-secretary.test.mjs"
+    "check:assistant": "node assistant.test.mjs && node assistant-tools.test.mjs && node assistant-tracing.test.mjs && node assistant-secretary.test.mjs",
+    "migrate": "node scripts/migrate.mjs",
+    "import:sqlite": "node scripts/import-sqlite.mjs",
+    "check:postgres": "node postgres.test.mjs"
   },
   "dependencies": {
+    "@electric-sql/pglite": "0.6.4",
     "@langchain/core": "1.3.0",
     "@langchain/google": "0.2.12",
     "@number-flow/react": "0.6.2",
@@ -33,10 +37,11 @@
     "d3-shape": "3.2.0",
     "langsmith": "0.11.1",
     "motion": "14.6.0",
+    "pg": "8.23.1",
+    "playwright-core": "1.64.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "tailwind-merge": "3.7.0",
-    "playwright-core": "1.64.1"
+    "tailwind-merge": "3.7.0"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.1.0",

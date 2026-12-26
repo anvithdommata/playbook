@@ -9,14 +9,40 @@ services:
       playbook:
         condition: service_healthy
     restart: unless-stopped
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: playbook
+      POSTGRES_USER: playbook
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in prototype/.env (letters and digits)}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U playbook"]
+      interval: 5s
+      retries: 12
+    restart: unless-stopped
+  # Runs once per start, before the app, and exits.
+  migrate:
+    build: .
+    command: ["node", "scripts/migrate.mjs"]
+    environment: &database
+      DATABASE_URL: postgres://playbook:${POSTGRES_PASSWORD}@db:5432/playbook
+    depends_on:
+      db:
+        condition: service_healthy
   playbook:
     build: .
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     init: true
     stop_grace_period: 15s
     env_file:
       - path: .env.local
         required: false
     environment:
+      <<: *database
       TRUST_PROXY: "1"
       NODE_ENV: development
       HOST: 0.0.0.0
@@ -25,4 +51,5 @@ services:
       - playbook-data:/app/data
     restart: unless-stopped
 volumes:
+  postgres-data:
   playbook-data:

@@ -12,7 +12,7 @@ for(const value of ['private question','private roster','private-key','private@e
 assert.ok(serialized.includes('metadata-only'));assert.ok(serialized.includes('503'));
 const broken={createRun:async()=>{throw Error('private network failure');}};
 requests.length=0;
-const db=openDatabase(':memory:');
+const db=await openDatabase(':memory:');
 try {
  const assistant=createAssistant(db,{
   getConfig:async()=>({tracingEnabled:true,model:'gemini',thinking:'low',key:'private-key'}),
@@ -45,7 +45,7 @@ try {
    startTrace:(config,details)=>startAssistantTrace(config,details,{client}),
    invoke:fail,
    cliProviders:{enabled:true,checkAll:async()=>[{id:'codex',label:'Codex CLI',usable:true}],
-    call:(_,request)=>fail(request)},
+    call:async (_,request)=>await fail(request)},
   });
   const account={id:'private user '+mode};
   await failing.selectProvider(account,{mode,provider});
@@ -63,7 +63,7 @@ try {
   assert.doesNotMatch(JSON.stringify(runs),/private|Explain Playbook projections|Evidence JSON/);
   assert.ok(!JSON.stringify(runs).includes(JSON.stringify(system)));
  }
-} finally {db.close()}
+} finally {await db.close()}
 assert.equal(requests[1].outputs.outputTokens,3);
 const metadata=requests[0].extra.metadata;
 assert.equal(metadata.mode,'cli');

@@ -1,15 +1,40 @@
-import {DatabaseSync} from 'node:sqlite';
-import {existsSync,mkdirSync,copyFileSync,constants} from 'node:fs';
+// Backs up the embedded local database; stop the app first. A Postgres server uses pg_dump (see LOCAL-PLATFORM.md).
+import {PGlite} from '@electric-sql/pglite';
+import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {lockDirectory} from '../backend/db.mjs';
 
-export function validateDatabase(file){
- if(!existsSync(file))throw Error('Database file does not exist');const db=new DatabaseSync(file);try{if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok'||db.prepare('PRAGMA foreign_key_check').all().length)throw Error('Database integrity check failed');if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='users'").get())throw Error('Not a Playbook database');}finally{db.close();}
+const snapshot=file=>new Blob([readFileSync(file)],{type:'application/gzip'});
+const refuse=file=>{if(existsSync(file))throw Error('Choose a new destination; existing files are never overwritten');};
+
+/** Loads the snapshot into a throwaway database and checks that it is a Playbook one. */
+export async function validateBackup(file){
+ const db=await PGlite.create({loadDataDir:snapshot(file)});
+ try{return (await db.query('SELECT (SELECT max(version) FROM schema_migrations)::int AS version,(SELECT count(*) FROM users)::int AS users')).rows[0];}
+ finally{await db.close();}
 }
-export function backupDatabase(source,destination){
- if(!existsSync(source))throw Error('Source database does not exist');if(path.resolve(source)===path.resolve(destination)||existsSync(destination))throw Error('Choose a new destination; existing files are never overwritten');mkdirSync(path.dirname(destination),{recursive:true});const db=new DatabaseSync(source);try{db.prepare('VACUUM INTO ?').run(path.resolve(destination));}finally{db.close();}validateDatabase(destination);
+export async function backupDatabase(source,destination){
+ refuse(destination);
+ if(!existsSync(path.join(source,'PG_VERSION')))throw Error('No Playbook database in '+source);
+ const unlock=lockDirectory(source);
+ try{
+  const db=await PGlite.create({dataDir:source});
+  try{
+   mkdirSync(path.dirname(path.resolve(destination)),{recursive:true});
+   writeFileSync(destination,Buffer.from(await (await db.dumpDataDir('gzip')).arrayBuffer()),{flag:'wx'});
+  }finally{await db.close();}
+ }finally{unlock();}
+ return validateBackup(destination);
 }
-export function restoreToNewDatabase(source,destination){
- validateDatabase(source);if(path.resolve(source)===path.resolve(destination)||existsSync(destination))throw Error('Restore requires a new destination; stop the app and choose a new DATABASE_PATH');mkdirSync(path.dirname(destination),{recursive:true});copyFileSync(source,destination,constants.COPYFILE_EXCL);validateDatabase(destination);
+export async function restoreToNewDatabase(source,destination){
+ refuse(destination);
+ const contents=await validateBackup(source);
+ await (await PGlite.create({dataDir:destination,loadDataDir:snapshot(source)})).close();
+ return contents;
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){const [action,source,destination]=process.argv.slice(2);if(!source||!destination||!['backup','restore-new'].includes(action))throw Error('Usage: node scripts/database-backup.mjs backup|restore-new source.sqlite new-destination.sqlite');if(action==='backup')backupDatabase(source,destination);else restoreToNewDatabase(source,destination);console.log('Database snapshot validated. Keep backups private; they contain account and league data.');}
+if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+ const [action,source,destination]=process.argv.slice(2),work={backup:backupDatabase,'restore-new':restoreToNewDatabase}[action];
+ if(!work||!destination)throw Error('Usage: node scripts/database-backup.mjs backup DATABASE_FOLDER NEW_FILE.tar.gz | restore-new FILE.tar.gz NEW_FOLDER');
+ console.log('Snapshot checked:',await work(source,destination),'Keep backups private; they contain account and league data.');
+}

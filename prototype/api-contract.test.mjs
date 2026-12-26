@@ -2,11 +2,10 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {once} from 'node:events';
 import {openDatabase} from './backend/db.mjs';
-import {migrate} from './backend/migrations.mjs';
 import {createApi} from './backend/api.mjs';
 import {createCliProviders} from './backend/assistant-cli-providers.mjs';
 
-const db=openDatabase(':memory:');
+const db=await openDatabase(':memory:');
 const origin='http://127.0.0.1:4173';
 async function request(api,path='/api/auth/me',headers={},method='GET',chunks=[]){
  const req={headers:{origin,'content-type':'application/json',...headers},method,url:path,
@@ -20,10 +19,10 @@ async function request(api,path='/api/auth/me',headers={},method='GET',chunks=[]
  await api(req,res,new URL(path,origin));
  return result;
 }
-const postLogout=(handler,headers={})=>request(handler,'/api/auth/logout',headers,'POST');
+const postLogout=async (handler,headers={})=>await request(handler,'/api/auth/logout',headers,'POST');
 for(const trusted of ['1','true','0']){
  process.env.TRUST_PROXY=trusted;
- const api=createApi(db);
+ const api=await createApi(db);
  const first={'x-real-ip':'192.0.2.1'};
  for(let i=0;i<30;i++)assert.equal((await postLogout(api,first)).status,200);
  const limited=await request(api,'/api/auth/login',first,'POST',['{}']);
@@ -32,8 +31,8 @@ for(const trusted of ['1','true','0']){
  assert.equal((await postLogout(api,{'x-real-ip':'192.0.2.2'})).status,trusted==='0'?429:200);
 }
 process.env.TRUST_PROXY='1';
-const capped=createApi(db);
-const proxy=headers=>postLogout(capped,headers);
+const capped=await createApi(db);
+const proxy=async headers=>await postLogout(capped,headers);
 for(let i=0;i<30;i++){
  assert.equal((await proxy({'x-forwarded-for':'192.0.2.'+i+', 198.51.100.1'})).status,200);
  assert.equal((await proxy({})).status,200);
@@ -43,29 +42,29 @@ assert.equal((await proxy({'x-forwarded-for':'192.0.2.99, 198.51.100.1'})).statu
 assert.equal((await proxy({'x-real-ip':'invalid','x-forwarded-for':'192.0.2.99'})).status,429);
 assert.equal((await proxy({'x-real-ip':'2001:0db8:0:0:ffff::1'})).status,429);
 // IPv4-mapped IPv6 addresses are separate IPv4 clients and share a bucket with their plain IPv4 form.
-const mapped=createApi(db);
+const mapped=await createApi(db);
 for(let i=0;i<30;i++)assert.equal((await postLogout(mapped,{'x-real-ip':'::ffff:203.0.113.1'})).status,200);
 assert.equal((await postLogout(mapped,{'x-real-ip':'203.0.113.1'})).status,429);
 assert.equal((await postLogout(mapped,{'x-real-ip':'::ffff:203.0.113.2'})).status,200);
-const small=createApi(db,{bucketCap:1});
+const small=await createApi(db,{bucketCap:1});
 assert.equal((await request(small)).status,200);
 assert.equal((await request(small,undefined,{'x-real-ip':'192.0.2.9'})).body.code,'RATE_LIMITED');
 assert.equal((await request(small)).status,200);
 process.env.TRUST_PROXY='0';
-const api=createApi(db);
-const post=chunks=>request(api,'/api/auth/register',{},'POST',chunks);
+const api=await createApi(db);
+const post=async chunks=>await request(api,'/api/auth/register',{},'POST',chunks);
 const email='jos\u00e9@example.test';
 const input=Buffer.from(JSON.stringify({email,password:'12345678'}));
 const split=input.indexOf(0xc3)+1;
 assert.equal((await post([input.subarray(0,split),input.subarray(split)])).status,202);
-assert.equal(db.prepare('SELECT email FROM users').get().email,email);
+assert.equal((await db.one('SELECT email FROM users')).email,email);
 assert.equal((await post(['[]'])).body.code,'VALIDATION');
 assert.equal((await post(['{'])).body.code,'INVALID_JSON');
 assert.equal((await post([Buffer.alloc(65537)])).status,413);
 console.log('Body parsing passed');
 assert.deepEqual((await request(api)).body,{user:null,emailDelivery:false});
 // Signed-out visitors need emailDelivery to request verification or password-reset codes.
-assert.deepEqual((await request(createApi(db,{sendMail:async()=>{}}))).body,{user:null,emailDelivery:true});
+assert.deepEqual((await request(await createApi(db,{sendMail:async()=>{}}))).body,{user:null,emailDelivery:true});
 const wrong=await request(api,'/api/auth/login');
 assert.equal(wrong.status,405);
 assert.equal(wrong.headers.Allow,'POST');
@@ -87,17 +86,16 @@ const health=async()=> (await request(api,'/api/health')).body;
 assert.equal((await request(api,'/api/health')).status,503);
 assert.equal((await health()).ok,false);
 assert.equal((await health()).worker.ok,false);
-api.tick();
+await api.tick();
 assert.equal((await health()).worker.ok,true);
 assert.ok((await health()).worker.lastTickAt>0);
 const {createHash}=await import('node:crypto');
 const token='a'.repeat(64),headers={cookie:'pb_session='+token};
-function seed(database){
- database.exec("INSERT INTO users VALUES('admin','admin@test.invalid','unused','ADMIN',1,0)");
- database.prepare("INSERT INTO sessions(hash,user_id,expires) VALUES(?,'admin',?)")
-  .run(createHash('sha256').update(token).digest('hex'),Date.now()+60000);
+async function seed(database){
+ await database.exec("INSERT INTO users VALUES('admin','admin@test.invalid','unused','ADMIN',1,0)");
+ await database.run("INSERT INTO sessions(hash,user_id,expires) VALUES(?,'admin',?)", createHash('sha256').update(token).digest('hex'),Date.now()+60000);
 }
-seed(db);
+await seed(db);
 {
  const {NODE_ENV,PUBLIC_ORIGIN}=process.env;
  const aliases=['http://localhost:4173','http://[::1]:4173'];
@@ -115,20 +113,20 @@ seed(db);
  try{
   process.env.NODE_ENV='development';
   delete process.env.PUBLIC_ORIGIN;
-  const dev=createApi(db,{origin});
+  const dev=await createApi(db,{origin});
   for(const value of [origin,...aliases]){
    assert.equal((await postLogout(dev,{origin:value})).status,200);
   }
   await rejected(dev,['http://evil.example:4173','http://localhost.evil.test:4173',
    'https://localhost:4173','http://localhost:4174','',undefined]);
-  await strict(createApi(db,{origin,allowLoopbackOrigins:false}));
-  await rejected(createApi(db,{origin:'https://localhost:4173'}),aliases);
-  await rejected(createApi(db,{origin:'http://example.test:4173'}),aliases);
+  await strict(await createApi(db,{origin,allowLoopbackOrigins:false}));
+  await rejected(await createApi(db,{origin:'https://localhost:4173'}),aliases);
+  await rejected(await createApi(db,{origin:'http://example.test:4173'}),aliases);
   process.env.NODE_ENV='production';
   await strict(dev);
   process.env.NODE_ENV='development';
   process.env.PUBLIC_ORIGIN=origin;
-  await strict(createApi(db,{origin}));
+  await strict(await createApi(db,{origin}));
   await strict(dev);
   console.log('Loopback origin checks passed');
  }finally{
@@ -140,14 +138,14 @@ seed(db);
 {
  const previous=process.env.NODE_ENV;
  const server=http.createServer();
- const local=openDatabase(':memory:');
+ const local=await openDatabase(':memory:');
  try{
-  seed(local);
+  await seed(local);
   process.env.NODE_ENV='development';
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   const base='http://127.0.0.1:'+server.address().port;
-  const handler=createApi(local,{origin:base,devPreviewAuth:true});
+  const handler=await createApi(local,{origin:base,devPreviewAuth:true});
   server.on('request',(req,res)=>handler(req,res,new URL(req.url,base)));
   const path='/api/auth/dev-switch';
   const payload=Buffer.from(JSON.stringify({data:'x'.repeat(5*1024*1024)}));
@@ -244,11 +242,11 @@ seed(db);
  }finally{
   if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;
   await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()});
-  local.close();
+  await local.close();
  }
 }
 {
- const reads=createApi(db);
+ const reads=await createApi(db);
  for(const path of ['/api/auth/me','/api/auth/mfa/status']){
   for(let i=0;i<35;i++)assert.equal((await request(reads,path,headers)).status,200);
  }
@@ -256,7 +254,7 @@ seed(db);
  const limited=await postLogout(reads);
  assert.equal(limited.status,429);
  assert.equal(limited.body.code,'RATE_LIMITED');
- const standard=createApi(db);
+ const standard=await createApi(db);
  for(let i=0;i<240;i++)assert.equal((await request(standard)).status,200);
  const cappedRead=await request(standard);
  assert.equal(cappedRead.status,429);
@@ -264,10 +262,10 @@ seed(db);
  console.log('API rate limits passed');
 }
 {
- const local=openDatabase(':memory:');
+ const local=await openDatabase(':memory:');
  const previousEnv=process.env.NODE_ENV;
  const path='/api/auth/dev-switch';
- const change=(handler,payload,h={})=>request(handler,path,h,'POST',[JSON.stringify(payload)]);
+ const change=async (handler,payload,h={})=>await request(handler,path,h,'POST',[JSON.stringify(payload)]);
  const cookieFor=result=>{
   assert.equal(result.status,200);
   assert.match(result.headers['Set-Cookie'],/^pb_session=[a-f0-9]{64}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=28800$/);
@@ -287,13 +285,13 @@ seed(db);
   assert.equal((await request(handler,'/api/leagues')).status,401);
  }
  try{
-  seed(local);
+  await seed(local);
   process.env.NODE_ENV='development';
-  await disabled(createApi(local));
-  await disabled(createApi(local,{devPreviewAuth:false}));
-  const preview=createApi(local,{devPreviewAuth:true});
+  await disabled(await createApi(local));
+  await disabled(await createApi(local,{devPreviewAuth:false}));
+  const preview=await createApi(local,{devPreviewAuth:true});
   process.env.NODE_ENV='production';
-  await disabled(createApi(local,{devPreviewAuth:true}));
+  await disabled(await createApi(local,{devPreviewAuth:true}));
   await disabled(preview);
   process.env.NODE_ENV='development';
   const wrongMethod=await request(preview,path);
@@ -306,7 +304,7 @@ seed(db);
   assert.equal(badResearch.status,404);
   assert.equal(badResearch.headers['Set-Cookie'],undefined);
   // Public and unauth routes must not mint a preview user or session cookie.
-  const stubbed=createApi(local,{
+  const stubbed=await createApi(local,{
    devPreviewAuth:true,
    footballFeed:{get:async()=>({season:2025,week:1,games:[]})},
    trendingFeed:async()=>({lookbackHours:24,retrievedAt:'2025-01-01T00:00:00Z',adds:[],drops:[]}),
@@ -334,28 +332,28 @@ seed(db);
   }
   assert.equal((await change(preview,{role:'ADMIN'},{origin:'bad'})).status,403);
   assert.equal((await change(preview,{role:'ADMIN'},{'content-type':'text/plain'})).status,415);
-  assert.equal(local.prepare('SELECT count(*) n FROM users').get().n,1);
-  assert.equal(local.prepare('SELECT count(*) n FROM sessions').get().n,1);
+  assert.equal((await local.one('SELECT count(*) n FROM users')).n,1);
+  assert.equal((await local.one('SELECT count(*) n FROM sessions')).n,1);
   // Pre-registered @local.playbook account must have its known password replaced on promotion.
   assert.equal((await request(preview,'/api/auth/register',{},'POST',[JSON.stringify({email:'admin@local.playbook',password:'known-password'})])).status,202);
-  const preRegisteredHash=local.prepare("SELECT password FROM users WHERE email='admin@local.playbook'").get().password;
+  const preRegisteredHash=(await local.one("SELECT password FROM users WHERE email='admin@local.playbook'")).password;
   const [me,leagues,mfa]=await Promise.all(
-   ['/api/auth/me','/api/leagues','/api/auth/mfa/status'].map(route=>request(preview,route)));
+   ['/api/auth/me','/api/leagues','/api/auth/mfa/status'].map(async route=>await request(preview,route)));
   const first=cookieFor(me);
   cookieFor(leagues);
   cookieFor(mfa);
-  assert.equal(local.prepare('SELECT count(*) n FROM users').get().n,3);
+  assert.equal((await local.one('SELECT count(*) n FROM users')).n,3);
   const id=me.body.user.id;
   assert.deepEqual(me.body,{user:{id,email:'user@local.playbook',role:'USER',verified:true},emailDelivery:false,devPreviewAuth:true});
   const admin=await change(preview,{role:'ADMIN'},first);
   const second=cookieFor(admin);
-  assert.notEqual(local.prepare("SELECT password FROM users WHERE email='admin@local.playbook'").get().password,preRegisteredHash);
-  assert.equal((await request(createApi(local),'/api/auth/login',{},'POST',[JSON.stringify({email:'admin@local.playbook',password:'known-password'})])).status,401);
-  assert.equal((await request(createApi(local),undefined,first)).body.user,null);
+  assert.notEqual((await local.one("SELECT password FROM users WHERE email='admin@local.playbook'")).password,preRegisteredHash);
+  assert.equal((await request(await createApi(local),'/api/auth/login',{},'POST',[JSON.stringify({email:'admin@local.playbook',password:'known-password'})])).status,401);
+  assert.equal((await request(await createApi(local),undefined,first)).body.user,null);
   assert.equal(admin.body.user.email,'admin@local.playbook');
   assert.equal(admin.body.user.role,'ADMIN');
   assert.equal(admin.body.devPreviewAuth,true);
-  const log=local.prepare("SELECT actor,detail FROM audit WHERE action='dev_role_switch'").get();
+  const log=await local.one("SELECT actor,detail FROM audit WHERE action='dev_role_switch'");
   assert.equal(log.actor,admin.body.user.id);
   assert.deepEqual(JSON.parse(log.detail),{role:'ADMIN',from:id});
   const current=await request(preview,undefined,second);
@@ -366,30 +364,30 @@ seed(db);
   const signedOut=await request(preview,'/api/auth/logout',second,'POST',['{}']);
   assert.equal(signedOut.status,200);
   assert.match(signedOut.headers['Set-Cookie'],/Max-Age=0/);
-  assert.equal((await request(createApi(local),undefined,second)).body.user,null);
+  assert.equal((await request(await createApi(local),undefined,second)).body.user,null);
   const afterLogout=await request(preview,undefined,second);
   const reissued=cookieFor(afterLogout);
   assert.equal(afterLogout.body.user.role,'USER');
   assert.equal(afterLogout.body.user.email,'user@local.playbook');
   // Switch back to ADMIN, verify secure:true cookie flag, then repair and switch back to USER.
-  const securePreview=createApi(local,{devPreviewAuth:true,secure:true});
+  const securePreview=await createApi(local,{devPreviewAuth:true,secure:true});
   const secureMe=await request(securePreview);
   assert.match(secureMe.headers['Set-Cookie'],/^pb_session=[a-f0-9]{64}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=28800; Secure$/);
   const secureAdmin=await change(securePreview,{role:'ADMIN'},reissued);
   assert.match(secureAdmin.headers['Set-Cookie'],/; Secure$/);
   const secondAdmin={cookie:secureAdmin.headers['Set-Cookie'].split(';')[0]};
-  local.prepare("UPDATE users SET verified=0,role='ADMIN' WHERE id=?").run(id);
+  await local.run("UPDATE users SET verified=0,role='ADMIN' WHERE id=?", id);
   const back=await change(preview,{role:'USER'},secondAdmin);
   const third=cookieFor(back);
   assert.deepEqual(back.body,me.body);
-  assert.equal((await request(createApi(local),undefined,secondAdmin)).body.user,null);
+  assert.equal((await request(await createApi(local),undefined,secondAdmin)).body.user,null);
   assert.equal((await request(preview,'/api/admin/overview',third)).status,403);
   assert.equal((await request(preview,'/api/auth/logout-all',{},'POST',['{}'])).status,200);
   console.log('Dev preview guards, concurrent sign-in, session rotation and role access passed');
  }finally{
   if(previousEnv===undefined)delete process.env.NODE_ENV;
   else process.env.NODE_ENV=previousEnv;
-  local.close();
+  await local.close();
  }
 }
 {
@@ -407,9 +405,9 @@ seed(db);
    return {code:0,stdout:cli.command==='codex'?'Logged in using ChatGPT':cli.command==='agy'?'Please sign in':'{"loggedIn":false}'};
   },
  });
- const enabled=createApi(db,{origin,assistantOptions:{...options,cliProviders}});
- const disabled=createApi(db,{origin,assistantOptions:{...options,cliProviders:createCliProviders({env:{NODE_ENV:'production'}})}});
- const select=(body,handler=enabled)=>request(handler,base+'/select',headers,'POST',[JSON.stringify(body)]);
+ const enabled=await createApi(db,{origin,assistantOptions:{...options,cliProviders}});
+ const disabled=await createApi(db,{origin,assistantOptions:{...options,cliProviders:createCliProviders({env:{NODE_ENV:'production'}})}});
+ const select=async (body,handler=enabled)=>await request(handler,base+'/select',headers,'POST',[JSON.stringify(body)]);
  for(const [path,method] of [[base,'GET'],[base+'/select','POST'],[base+'/refresh','POST']]){
   const wrong=await request(enabled,path,headers,'DELETE');
   assert.equal(wrong.status,405);
@@ -453,20 +451,20 @@ seed(db);
  assert.deepEqual(selected.body.active,chosen);
  assert.deepEqual((await request(enabled,base,headers)).body.active,chosen);
  assert.equal((await request(disabled,base,headers)).body.active.mode,'langchain');
- const audits=()=>db.prepare("SELECT count(*) n FROM audit WHERE action='assistant.provider.select'").get().n;
- const preference=()=>db.prepare("SELECT * FROM assistant_preferences WHERE user_id='admin'").get();
- const saved=preference();
+ const audits=async ()=>(await db.one("SELECT count(*) n FROM audit WHERE action='assistant.provider.select'")).n;
+ const preference=async ()=>await db.one("SELECT * FROM assistant_preferences WHERE user_id='admin'");
+ const saved=await preference();
  assert.equal(saved.provider,'codex');
- assert.equal(audits(),1);
+ assert.equal(await audits(),1);
  key='';
  for(const body of [{mode:'langchain'},cli,{...cli,provider:'agy'}]){
   const result=await select(body);
   assert.equal(result.status,409);
   assert.equal(result.body.code,'PROVIDER_UNAVAILABLE');
   assert.match(result.body.error,/\S/);
-  assert.deepEqual(preference(),saved);
+  assert.deepEqual(await preference(),saved);
   assert.deepEqual((await request(enabled,base,headers)).body.active,chosen);
-  assert.equal(audits(),1);
+  assert.equal(await audits(),1);
  }
  key='private';
  const status=(await request(enabled,'/api/assistant/status',headers)).body;
@@ -484,10 +482,8 @@ seed(db);
  const shared=await select({mode:'langchain'});
  assert.equal(shared.status,200);
  assert.deepEqual(shared.body.active,initial.body.active);
- assert.equal(audits(),2);
- db.exec(`PRAGMA user_version=4;
-  UPDATE assistant_preferences SET mode='cli',provider='claude',model='claude-opus-5-5',effort='high' WHERE user_id='admin'`);
- migrate(db);
+ assert.equal(await audits(),2);
+ await db.run("UPDATE assistant_preferences SET mode='cli',provider='claude',model='claude-opus-5-6',effort='high' WHERE user_id='admin'");
  const active=(await request(enabled,base,headers)).body.active;
  assert.deepEqual(active,{...cli,model:'claude-opus-5-6',effort:'high'});
  const migrated=(await request(enabled,'/api/assistant/status',headers)).body;
@@ -500,9 +496,9 @@ seed(db);
  // Production mode: shared Gemini is disabled, CLI defaults off, stored rows stay byte-identical, non-assistant routes work.
  const prevEnv=process.env.NODE_ENV;
  const prevCli=process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS;
- const prodDb=openDatabase(':memory:');
+ const prodDb=await openDatabase(':memory:');
  try{
-  seed(prodDb);
+  await seed(prodDb);
   let invokeCalls=0,cliCalls=0,cliProbes=0;
   const prodCli=createCliProviders({
    resolve:command=>({command}),
@@ -512,7 +508,7 @@ seed(db);
     return {code:0,stdout:cli.command==='codex'?'Logged in using ChatGPT':'not logged in'};
    },
   });
-  const prodApi=createApi(prodDb,{origin,assistantOptions:{
+  const prodApi=await createApi(prodDb,{origin,assistantOptions:{
    getConfig:async()=>({key:'AIzaFakeProdKey0000000000000000',model:'gemini-3.1-flash-lite',thinking:'low'}),
    invoke:async()=>{invokeCalls++;return {text:'shared local reply'}},
    cliProviders:prodCli,
@@ -521,21 +517,21 @@ seed(db);
   }});
   prodApi.tick();
   const none={mode:'none',provider:null,model:null,effort:null};
-  const snapTables=()=>({
-   creds:prodDb.prepare('SELECT * FROM assistant_credentials ORDER BY user_id').all().map(r=>({...r})),
-   oauth:prodDb.prepare('SELECT * FROM assistant_oauth ORDER BY user_id').all().map(r=>({...r})),
-   prefs:prodDb.prepare('SELECT * FROM assistant_preferences ORDER BY user_id').all().map(r=>({...r})),
+  const snapTables=async ()=>({
+   creds:(await prodDb.all('SELECT * FROM assistant_credentials ORDER BY user_id')).map(r=>({...r})),
+   oauth:(await prodDb.all('SELECT * FROM assistant_oauth ORDER BY user_id')).map(r=>({...r})),
+   prefs:(await prodDb.all('SELECT * FROM assistant_preferences ORDER BY user_id')).map(r=>({...r})),
   });
-  prodDb.prepare("INSERT INTO assistant_credentials VALUES('admin','openrouter','openrouter/auto','encrypted-bytes','…1234','oauth',10)").run();
-  prodDb.prepare("INSERT INTO assistant_oauth VALUES('admin','verifier-bytes',11)").run();
+  await prodDb.run("INSERT INTO assistant_credentials VALUES('admin','openrouter','openrouter/auto','encrypted-bytes','…1234','oauth',10)");
+  await prodDb.run("INSERT INTO assistant_oauth VALUES('admin','verifier-bytes',11)");
 
   // In production with default CLI setting (off): Gemini key ignored, CLI off, mode 'none', 409 NO_AI_CONNECTED.
   process.env.NODE_ENV='production';
   delete process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS;
   for(const savedMode of [null,'langchain','byom']){
-   if(savedMode===null)prodDb.prepare("DELETE FROM assistant_preferences WHERE user_id='admin'").run();
-   else prodDb.prepare("INSERT OR REPLACE INTO assistant_preferences VALUES('admin',?,NULL,NULL,NULL,12)").run(savedMode);
-   const before=snapTables();
+   if(savedMode===null)await prodDb.run("DELETE FROM assistant_preferences WHERE user_id='admin'");
+   else await prodDb.run("INSERT INTO assistant_preferences VALUES('admin',?,NULL,NULL,NULL,12) ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode", savedMode);
+   const before=await snapTables();
    const prov=await request(prodApi,'/api/assistant/providers',headers);
    assert.equal(prov.status,200);
    assert.equal('byom' in prov.body,false);
@@ -557,7 +553,7 @@ seed(db);
    assert.equal(ans.status,409);
    assert.deepEqual(ans.body,{code:'NO_AI_CONNECTED',error:'Connect your AI to use the assistant.'});
    // Stored rows byte-identical before and after providers/status/select/answer.
-   assert.deepEqual(snapTables(),before);
+   assert.deepEqual(await snapTables(),before);
   }
   assert.equal(invokeCalls,0);
   assert.equal(cliProbes,0);
@@ -583,9 +579,9 @@ seed(db);
   process.env.NODE_ENV='test';
   process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS='false';
   for(const savedMode of [null,'byom']){
-   if(savedMode===null)prodDb.prepare("DELETE FROM assistant_preferences WHERE user_id='admin'").run();
-   else prodDb.prepare("INSERT OR REPLACE INTO assistant_preferences VALUES('admin','byom',NULL,NULL,NULL,12)").run();
-   const before=snapTables();
+   if(savedMode===null)await prodDb.run("DELETE FROM assistant_preferences WHERE user_id='admin'");
+   else await prodDb.run("INSERT INTO assistant_preferences VALUES('admin','byom',NULL,NULL,NULL,12) ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode");
+   const before=await snapTables();
    const prov=await request(prodApi,'/api/assistant/providers',headers);
    assert.deepEqual(prov.body.active,none);
    assert.equal(prov.body.langchain.available,true);
@@ -593,7 +589,7 @@ seed(db);
    const ans=await request(prodApi,'/api/assistant',headers,'POST',[JSON.stringify({question:'Explain Playbook projections'})]);
    assert.equal(ans.status,409);
    assert.equal(ans.body.code,'NO_AI_CONNECTED');
-   assert.deepEqual(snapTables(),before);
+   assert.deepEqual(await snapTables(),before);
   }
   // Enable CLI locally: former BYOM user auto-picks usable CLI instead of langchain.
   delete process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS;
@@ -609,22 +605,22 @@ seed(db);
  }finally{
   if(prevEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=prevEnv;
   if(prevCli===undefined)delete process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS;else process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS=prevCli;
-  prodDb.close();
+  await prodDb.close();
  }
 }
 assert.equal((await request(api,'/api/leagues/a/b/workspace',headers,'POST')).status,404);
-const other=openDatabase(':memory:');
-seed(other);
-const second=createApi(other);
+const other=await openDatabase(':memory:');
+await seed(other);
+const second=await createApi(other);
 const player={id:'only_a',name:'Test Player',position:'QB',team:'CAR'};
 const payload={provider:'test',version:'1',asOf:'2025-01-01T00:00:00Z',players:[player]};
 assert.equal((await request(api,'/api/admin/catalog?test=1',headers,'POST',[JSON.stringify(payload)+' '.repeat(70000)])).status,201);
-const watch=handler=>request(handler,'/api/watchlist',headers,'POST',[JSON.stringify({player:player.id,saved:true})]);
+const watch=async handler=>await request(handler,'/api/watchlist',headers,'POST',[JSON.stringify({player:player.id,saved:true})]);
 assert.equal((await watch(api)).status,200);
 assert.equal((await watch(second)).status,400);
 console.log('Database catalog isolation passed');
-other.close();
-db.exec('UPDATE users SET verified=1');
+await other.close();
+await db.exec('UPDATE users SET verified=1');
 const login=async(auth={})=>{
  const response=await request(api,'/api/auth/login',auth,'POST',[input]);
  assert.equal(response.status,200);
@@ -633,7 +629,7 @@ const login=async(auth={})=>{
 const old=await login(),first=await login(old),secondLogin=await login();
 assert.equal((await request(api,undefined,old)).body.user,null);
 assert.equal((await request(api,undefined,first)).body.user.email,email);
-const logoutAll=auth=>request(api,'/api/auth/logout-all',auth,'POST',['{}']);
+const logoutAll=async auth=>await request(api,'/api/auth/logout-all',auth,'POST',['{}']);
 assert.equal((await logoutAll({})).status,401);
 const logout=await logoutAll(first);
 assert.deepEqual(logout.body,{ok:true});
@@ -645,7 +641,7 @@ const realNow=Date.now;
 let clock=realNow();
 Date.now=()=>clock;
 try{
- api.tick();
+ await api.tick();
  clock+=30000;
  assert.equal((await health()).ok,true);
  clock++;
@@ -653,18 +649,18 @@ try{
  clock+=30000;
  assert.equal((await request(small,undefined,{'x-real-ip':'192.0.2.9'})).status,200);
  const auth=await login();
- const row=()=>db.prepare("SELECT * FROM sessions WHERE user_id!='admin'").get();
- assert.equal(row().created,clock);
+ const row=async ()=>await db.one("SELECT * FROM sessions WHERE user_id!='admin'");
+ assert.equal((await row()).created,clock);
  clock+=59999;
  await me(auth);
- assert.equal(row().last_seen,clock-59999);
+ assert.equal((await row()).last_seen,clock-59999);
  clock++;
  await me(auth);
- assert.equal(row().last_seen,clock);
+ assert.equal((await row()).last_seen,clock);
  clock+=7200000;
  assert.equal(await me(auth),null);
- api.tick();
- assert.equal(row(),undefined);
+ await api.tick();
+ assert.equal(await row(),undefined);
  const active=await login();
  for(let i=1;i<=7;i++){
   clock+=3600000;
@@ -674,8 +670,8 @@ try{
  assert.equal(await me(active),null);
  console.log('Logout-all, idle, absolute expiry and worker purge passed');
 }finally{Date.now=realNow}
-api.tick();
-db.close();
+await api.tick();
+await db.close();
 const failed=await request(api,'/api/health');
 assert.equal(failed.status,503);
 assert.equal(failed.body.ok,false);

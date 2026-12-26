@@ -6,15 +6,15 @@ import {createHash} from 'node:crypto';
 import {openDatabase} from './backend/db.mjs';
 import {createApi} from './backend/api.mjs';
 import {readModelReadiness} from './backend/model-readiness.mjs';
-const db=openDatabase(':memory:');
+const db=await openDatabase(':memory:');
 let calls=0,unavailable=false;
-const api=createApi(db,{modelReadinessReader:context=>{calls++;if(unavailable)throw Error('private path must not leak');return readModelReadiness(context)}});
+const api=await createApi(db,{modelReadinessReader:context=>{calls++;if(unavailable)throw Error('private path must not leak');return readModelReadiness(context)}});
 const server=http.createServer((req,res)=>api(req,res,new URL(req.url,'http://127.0.0.1')));
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const tokens={USER:'3'.repeat(64),ADMIN:'4'.repeat(64)};
 for(const role of Object.keys(tokens)){
- db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(role,role+'@test.invalid','unused',role,1,Date.now());
- db.prepare('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)').run(createHash('sha256').update(tokens[role]).digest('hex'),role,Date.now()+60000);
+ await db.run('INSERT INTO users VALUES(?,?,?,?,?,?)', role,role+'@test.invalid','unused',role,1,Date.now());
+ await db.run('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)', createHash('sha256').update(tokens[role]).digest('hex'),role,Date.now()+60000);
 }
 const request=(role,suffix='')=>fetch('http://127.0.0.1:'+server.address().port+'/api/admin/model-readiness'+suffix,{headers:role?{Cookie:'pb_session='+tokens[role]}:{}});
 try{
@@ -37,4 +37,4 @@ try{
  assert.equal(missing.status,503);
  assert.deepEqual(await missing.json(),{error:body.error,code:body.code,diagnosticSnapshot:true});
  console.log('PASS ADMIN-only fixed readiness snapshot, 2 identities, no query paths, explicit unavailable and no private error leakage');
-}finally{server.closeAllConnections();await new Promise(r=>server.close(r));db.close()}
+}finally{server.closeAllConnections();await new Promise(r=>server.close(r));await db.close()}

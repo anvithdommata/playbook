@@ -4,8 +4,8 @@ export const REFERENCE_SCORING = 'sleeper:pts_ppr';
 const time = value => typeof value === 'string' && /(Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN;
 const team = value => ({WSH:'WAS',JAC:'JAX',LA:'LAR'}[value] || value);
 const missing = reason => ({value:null,reason});
-export function readPredictionCatalog(db) {
- return db.prepare(`SELECT c.id,c.name,c.position,c.team,i.sleeper AS sleeperId,i.gsis AS gsisId,i.espn AS espnId,i.status,i.injury,i.as_of AS rosterAsOf,v.provider,v.version,v.as_of AS sourceAsOf FROM player_catalog c LEFT JOIN player_identity i ON i.player=c.id LEFT JOIN catalog_versions v ON v.id=c.source ORDER BY c.id`).all();
+export async function readPredictionCatalog(db) {
+ return await db.all(`SELECT c.id,c.name,c.position,c.team,i.sleeper AS "sleeperId",i.gsis AS "gsisId",i.espn AS "espnId",i.status,i.injury,i.as_of AS "rosterAsOf",v.provider,v.version,v.as_of AS "sourceAsOf" FROM player_catalog c LEFT JOIN player_identity i ON i.player=c.id LEFT JOIN catalog_versions v ON v.id=c.source ORDER BY c.id`);
 }
 // Accepts the normalized /api/football result; never fetches and never admits actuals/news as features.
 export function buildPredictionInputs({catalog,feed=null,season,week,asOf,cutoff,scoring=REFERENCE_SCORING}) {

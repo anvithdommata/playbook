@@ -4,13 +4,13 @@ import {createHash} from 'node:crypto';
 import {openDatabase} from './backend/db.mjs';
 import {createApi} from './backend/api.mjs';
 import {createCatalogIndex} from './backend/catalog-index.mjs';
-const db=openDatabase(':memory:');
+const db=await openDatabase(':memory:');
 const server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const origin=`http://127.0.0.1:${server.address().port}`,api=createApi(db,{origin});
+const origin=`http://127.0.0.1:${server.address().port}`,api=await createApi(db,{origin});
 server.on('request',(q,s)=>api(q,s,new URL(q.url,origin)));
 for(const [i,id] of ['a','b','outsider'].entries()){
- db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(id,id+'@example.test','unused','USER',1,Date.now());
- const token=String(i+1).repeat(64);db.prepare('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'),id,Date.now()+60000);
+ await db.run('INSERT INTO users VALUES(?,?,?,?,?,?)', id,id+'@example.test','unused','USER',1,Date.now());
+ const token=String(i+1).repeat(64);await db.run('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)', createHash('sha256').update(token).digest('hex'),id,Date.now()+60000);
 }
 const cookies={a:'pb_session='+'1'.repeat(64),b:'pb_session='+'2'.repeat(64),outsider:'pb_session='+'3'.repeat(64)};
 async function call(path,data,user='a',requestOrigin=origin){const r=await fetch(origin+'/api'+path,{method:data===undefined?'GET':'POST',headers:{Cookie:cookies[user],Origin:requestOrigin,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return {status:r.status,body:await r.json()};}
@@ -19,7 +19,7 @@ try{
  await call('/leagues/join',{code:l.code},'b');
  assert.equal((await call(base+'/workspace',undefined,'outsider')).status,404);
  assert.equal((await call(base+'/messages',{text:'attack'},'a','https://evil.invalid')).status,403);
- for(const [id,owner] of [['allen','a'],['gibbs','a'],['jackson','b'],['cook','b']])db.prepare('INSERT INTO ownership VALUES(?,?,?)').run(l.id,id,owner);
+ for(const [id,owner] of [['allen','a'],['gibbs','a'],['jackson','b'],['cook','b']])await db.run('INSERT INTO ownership VALUES(?,?,?)', l.id,id,owner);
  assert.equal((await call(base+'/lineup',{week:1,lineup:[]})).status,409);
  assert.equal((await call(base+'/week-lock',{week:1,locksAt:new Date(Date.now()+3600000).toISOString()},'b')).status,403);
  assert.equal((await call(base+'/week-lock',{week:1,locksAt:new Date(Date.now()+3600000).toISOString()})).status,200);
@@ -62,11 +62,12 @@ try{
  assert.equal((await call('/watchlist',{player:'constructor',saved:true})).status,400);
  assert.equal((await call(base+'/messages',null)).status,400);
  assert.deepEqual((await call('/watchlist')).body,['allen']);assert.deepEqual((await call('/watchlist',undefined,'b')).body,[]);
- for(const player of createCatalogIndex(db).ids()){
-  const count=db.prepare('SELECT count(*) n FROM ownership WHERE league_id=? AND user_id=?').get(l.id,'a').n;
-  if(count<16)db.prepare('INSERT OR IGNORE INTO ownership VALUES(?,?,?)').run(l.id,player,'a');
+ for(const player of (await createCatalogIndex(db)).ids()){
+  const count=(await db.one('SELECT count(*) n FROM ownership WHERE league_id=? AND user_id=?', l.id,'a')).n;
+  if(count<16)await db.run('INSERT INTO ownership VALUES(?,?,?) ON CONFLICT DO NOTHING', l.id,player,'a');
  }
- const free=createCatalogIndex(db).ids().find(p=>!db.prepare('SELECT 1 FROM ownership WHERE league_id=? AND player=?').get(l.id,p));
+ const taken=new Set((await db.all('SELECT player FROM ownership WHERE league_id=?',l.id)).map(r=>r.player));
+ const free=(await createCatalogIndex(db)).ids().find(p=>!taken.has(p));
  assert.equal((await call(base+'/claims',{player:free,bid:2})).status,201);
  assert.equal((await call(base+'/resolve',{})).body.won,0,'full roster cannot receive another award');
  assert.equal((await call(base+'/workspace')).body.roster.length,16);
@@ -77,7 +78,7 @@ try{
  assert.ok(published.movements.every(m=>!['waiver.submit','trade.offer'].includes(m.type)), 'private pending activity is not published as roster movement');
  assert.ok(!JSON.stringify(published.movements).includes('detail'), 'raw audit payloads stay private');
 
- db.prepare('UPDATE league_weeks SET locks_at=? WHERE league=?').run(Date.now()-1,l.id);
+ await db.run('UPDATE league_weeks SET locks_at=? WHERE league=?', Date.now()-1,l.id);
  assert.equal((await call(base+'/lineup',{week:1,lineup:[]})).status,409);
  console.log('PASS: roster persistence, eligibility, immutable week locks, atomic trades and races, stale ownership, membership/CSRF, plain-text messages/moderation/rate limits, claim cancellation and private watchlists.');
-}finally{await new Promise(r=>server.close(r));db.close();}
+}finally{await new Promise(r=>server.close(r));await db.close();}

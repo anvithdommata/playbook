@@ -376,15 +376,13 @@ export function createAssistant(
   };
   const NONE = { mode: 'none', provider: null, model: null, effort: null };
   const isCliEnabled = () => !!cliProviders?.enabled;
-  function preference(user) {
-    const saved = user && db.prepare(
-      'SELECT mode,provider,model,effort FROM assistant_preferences WHERE user_id=?',
-    ).get(user.id);
+  async function preference(user) {
+    const saved = user && await db.one('SELECT mode,provider,model,effort FROM assistant_preferences WHERE user_id=?', user.id);
     return saved?.mode === 'cli' && !isCliEnabled() ? null : saved;
   }
-  function hasStoredCredential(user) {
+  async function hasStoredCredential(user) {
     return Boolean(
-      user && db.prepare('SELECT 1 FROM assistant_credentials WHERE user_id=?').get(user.id),
+      user && await db.one('SELECT 1 FROM assistant_credentials WHERE user_id=?', user.id),
     );
   }
   function firstCli(health) {
@@ -403,11 +401,11 @@ export function createAssistant(
 
   async function providers(user, c) {
     const production = isProduction();
-    const saved = preference(user);
+    const saved = await preference(user);
     c ??= await getConfig();
     const localCliEnabled = isCliEnabled();
     const health = localCliEnabled ? await cliProviders.checkAll() : [];
-    const usedByom = saved?.mode === 'byom' || (!saved && hasStoredCredential(user));
+    const usedByom = saved?.mode === 'byom' || (!saved && await hasStoredCredential(user));
     return {
       localCliEnabled,
       active: choose(saved, c, health, usedByom, production),
@@ -443,10 +441,9 @@ export function createAssistant(
       if (!c.key)
         fail(409, 'LangChain backup is not configured. Add GOOGLE_API_KEY in .env.local or choose another provider.', 'PROVIDER_UNAVAILABLE');
     }
-    db.prepare(`INSERT INTO assistant_preferences(user_id,mode,provider,model,effort,updated)
+    await db.run(`INSERT INTO assistant_preferences(user_id,mode,provider,model,effort,updated)
       VALUES(?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode,
-      provider=excluded.provider,model=excluded.model,effort=excluded.effort,updated=excluded.updated`)
-      .run(user.id, mode, provider, model, effort ?? null, now());
+      provider=excluded.provider,model=excluded.model,effort=excluded.effort,updated=excluded.updated`, user.id, mode, provider, model, effort ?? null, now());
     return providers(user, c);
   }
 
@@ -487,7 +484,7 @@ export function createAssistant(
       tokens: none
         ? null
         : user
-          ? budget.usage(user.id, c)
+          ? await budget.usage(user.id, c)
           : {
               share: c.userShare,
               fiveHour: { limit: Math.floor(c.ownerTokens5h / c.userShare) },
@@ -516,13 +513,11 @@ export function createAssistant(
     try {
       if (
         payload.leagueId &&
-        !db
-          .prepare('SELECT 1 FROM members WHERE league_id=? AND user_id=?')
-          .get(String(payload.leagueId), user.id)
+        !await db.one('SELECT 1 FROM members WHERE league_id=? AND user_id=?', String(payload.leagueId), user.id)
       )
         fail(404, 'League not found');
       const snapshot = await readSnapshot();
-      const native = assistantTools(db, user, payload, snapshot),
+      const native = await assistantTools(db, user, payload, snapshot),
         leagueContext = native.context;
       const pool = [
         ...snapshot.players.map((p) => ({ id: p.id, name: p.name })),
@@ -607,8 +602,8 @@ export function createAssistant(
         );
 
       const production = isProduction();
-      const saved = preference(user);
-      const usedByom = saved?.mode === 'byom' || (!saved && hasStoredCredential(user));
+      const saved = await preference(user);
+      const usedByom = saved?.mode === 'byom' || (!saved && await hasStoredCredential(user));
       const lcOk = !production && Boolean(config.key);
       const needCli = saved?.mode === 'cli' || production || usedByom || !lcOk;
       const health = isCliEnabled() && needCli ? await cliProviders.checkAll() : [];
@@ -684,21 +679,18 @@ export function createAssistant(
             result: JSON.parse(await native.availableTool.invoke({})),
           });
         if (leagueContext && ['trade_ideas', 'manage'].includes(task)) {
-          const members = db
-            .prepare('SELECT user_id FROM members WHERE league_id=? ORDER BY user_id')
-            .all(payload.leagueId)
-            .map((m) => m.user_id);
+          const members = await db.all('SELECT user_id FROM members WHERE league_id=? ORDER BY user_id', payload.leagueId);
+          const owned = await db.all('SELECT user_id,player FROM ownership WHERE league_id=? ORDER BY player', payload.leagueId);
           toolResults.push({
             name: 'get_other_rosters',
-            result: members.map((id, i) => ({
+            result: members.map(({ user_id: id }, i) => ({
               team: `Team ${i + 1}`,
               you: id === user.id,
               roster:
                 id === user.id
                   ? undefined
-                  : db
-                      .prepare('SELECT player FROM ownership WHERE league_id=? AND user_id=?')
-                      .all(payload.leagueId, id)
+                  : owned
+                      .filter((r) => r.user_id === id)
                       .map((r) => native.player(r.player))
                       .map((p) => ({ name: p.name, pos: p.position, team: p.team })),
             })),
@@ -843,42 +835,30 @@ export function createAssistant(
         minute = Math.floor(now() / 60000);
       const system = own ? SYSTEM_OWN : SYSTEM;
       const estimate = estimateTokens(system, evidence, question) + (own ? 0 : config.maxOutputTokens);
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      // Limits shared by everyone are checked one request at a time; people using their own AI only wait for themselves.
+      await db.transaction(async () => {
         if (!own) {
           const usage =
-            db
-              .prepare('SELECT requests FROM assistant_usage WHERE user_id=? AND day=?')
-              .get(user.id, day)?.requests || 0;
+            (await db.one('SELECT requests FROM assistant_usage WHERE user_id=? AND day=?', user.id, day))?.requests || 0;
           if (usage >= config.dailyRequestLimit)
             fail(429, `Daily assistant limit reached (${config.dailyRequestLimit} requests).`);
           const total =
-            db.prepare('SELECT SUM(requests) AS n FROM assistant_usage WHERE day=?').get(day).n ||
+            (await db.one('SELECT SUM(requests) AS n FROM assistant_usage WHERE day=?', day)).n ||
             0;
           if (total >= config.globalDailyRequestLimit)
             fail(429, 'The app-wide daily assistant limit has been reached.');
           const recent =
-            db
-              .prepare('SELECT requests FROM assistant_rate_windows WHERE user_id=? AND minute=?')
-              .get(user.id, minute)?.requests || 0;
+            (await db.one('SELECT requests FROM assistant_rate_windows WHERE user_id=? AND minute=?', user.id, minute))?.requests || 0;
           if (recent >= config.minuteRequestLimit)
             fail(429, 'Assistant requests are too frequent. Try again next minute.');
         }
-        reservation = budget.reserve(user.id, estimate, config, { byo: own });
+        reservation = await budget.reserve(user.id, estimate, config, { byo: own });
         if (!own) {
-          db.prepare(
-            'INSERT INTO assistant_usage(user_id,day,requests) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET requests=requests+1',
-          ).run(user.id, day);
-          db.prepare('DELETE FROM assistant_rate_windows WHERE minute<?').run(minute - 2);
-          db.prepare(
-            'INSERT INTO assistant_rate_windows VALUES(?,?,1) ON CONFLICT(user_id,minute) DO UPDATE SET requests=requests+1',
-          ).run(user.id, minute);
+          await db.run('INSERT INTO assistant_usage(user_id,day,requests) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET requests=assistant_usage.requests+1', user.id, day);
+          await db.run('DELETE FROM assistant_rate_windows WHERE minute<?', minute - 2);
+          await db.run('INSERT INTO assistant_rate_windows VALUES(?,?,1) ON CONFLICT(user_id,minute) DO UPDATE SET requests=assistant_rate_windows.requests+1', user.id, minute);
         }
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
+      }, own ? 'assistant:' + user.id : 'assistant');
       trace = await startTrace({
         tracingEnabled: config.tracingEnabled,
         tracingProject: config.tracingProject,
@@ -927,11 +907,9 @@ export function createAssistant(
       }
       const input = Number(response.usage?.input_tokens) || 0,
         output = Number(response.usage?.output_tokens) || 0;
-      budget.settle(reservation, input + output);
+      await budget.settle(reservation, input + output);
       reservation = null;
-      if (!own) db.prepare(
-        'UPDATE assistant_usage SET input_tokens=input_tokens+?,output_tokens=output_tokens+? WHERE user_id=? AND day=?',
-      ).run(input, output, user.id, day);
+      if (!own) await db.run('UPDATE assistant_usage SET input_tokens=input_tokens+?,output_tokens=output_tokens+? WHERE user_id=? AND day=?', input, output, user.id, day);
       const reply = parseReply(response.text);
       const base = {
         task,
@@ -947,7 +925,7 @@ export function createAssistant(
           issuedAt: snapshot.issuedAt,
           archived: true,
         },
-        tokens: budget.usage(user.id, config),
+        tokens: await budget.usage(user.id, config),
       };
       traceResult = {
         status: 'success',
@@ -966,7 +944,7 @@ export function createAssistant(
         };
       if (!reply.answer && !reply.clarify)
         fail(502, `${providerLabel} returned no answer. Try a shorter question.`);
-      const plan = planActions(
+      const plan = await planActions(
         db,
         user,
         leagueContext
@@ -997,9 +975,7 @@ export function createAssistant(
           : Math.max(
               0,
               config.dailyRequestLimit -
-                db
-                  .prepare('SELECT requests FROM assistant_usage WHERE user_id=? AND day=?')
-                  .get(user.id, day).requests,
+                (await db.one('SELECT requests FROM assistant_usage WHERE user_id=? AND day=?', user.id, day)).requests,
             ),
       };
     } catch (error) {
@@ -1021,7 +997,7 @@ export function createAssistant(
     } finally {
       if (reservation)
         try {
-          budget.settle(reservation);
+          await budget.settle(reservation);
         } catch {}
       try {
         await trace?.finish(traceResult);

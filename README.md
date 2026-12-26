@@ -4,7 +4,7 @@
 
 A mobile-first fantasy football website with its own league engine, an AI assistant that can analyse
 *and* make roster moves (only after you confirm), and live NFL data — built as a full-stack system
-with a Node API, SQLite, and a vanilla-JS front end.
+with a Node API, Postgres, and a vanilla-JS front end.
 
 ![Playbook landing page](docs/screenshots/landing.png)
 
@@ -35,7 +35,7 @@ with a Node API, SQLite, and a vanilla-JS front end.
 ```mermaid
 flowchart LR
   B[Browser<br/>vanilla JS modules] -->|same-origin JSON| API[Node HTTP API<br/>server.mjs + backend/]
-  API --> DB[(SQLite<br/>WAL, transactions)]
+  API --> DB[(Postgres<br/>pooled, transactions)]
   API --> LE[League engine<br/>explicit lifecycles]
   API --> AS[Assistant]
   AS --> G[Local CLI plan / dev Gemini]
@@ -44,7 +44,8 @@ flowchart LR
   NFL[NFL Predictions repo<br/>model outputs] -.snapshot contract.-> API
 ```
 
-- **No framework on the server**: plain `node:http`, `node:sqlite`, `node:crypto`. Authorization is checked per route; every mutation requires a same-origin JSON request.
+- **No framework on the server**: plain `node:http`, `node:crypto` and `pg`. Authorization is checked per route; every mutation requires a same-origin JSON request.
+- **Postgres, two ways**: a real server through a capped connection pool when `DATABASE_URL` is set, or the same engine embedded in the app (PGlite) for local use, so there is nothing to install. Rules that must hold under competition (waivers, picks, joins) run in a transaction that takes a per-league lock.
 - **Explicit state machines everywhere state matters** — server lifecycles in `backend/lifecycles.mjs`, UI flows (onboarding, bottom sheet, assistant, live polling) via `dist/state-machine.js`.
 - **The model never writes a request.** It may only suggest a change in plain terms; `backend/assistant-actions.mjs` resolves names to real players, checks ownership, slot eligibility, locks, FAAB and league rules, then builds the exact request. A stale suggestion is rejected by an optimistic-concurrency check.
 
@@ -76,6 +77,7 @@ npm run check:api      # API, auth gates, trending, cached sources
 npm run check:engine   # drafts, waivers, trades, lifecycles
 npm run check:assistant
 npm run check:ui
+npm run check:postgres # two app servers racing on a real Postgres (needs TEST_DATABASE_URL)
 ```
 
 39 test files cover the API, league engine, identity/MFA, backups, assistant (with fake models — no
