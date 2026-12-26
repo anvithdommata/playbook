@@ -8,6 +8,7 @@ import {existsSync} from 'node:fs';
 import {dataPath} from './backend/data-path.mjs';
 import {importSqlite} from './scripts/import-sqlite.mjs';
 import {openDatabase} from './backend/db.mjs';
+import {createRedis} from './backend/redis.mjs';
 import {createApi} from './backend/api.mjs';
 try{process.loadEnvFile(fileURLToPath(new URL('./.env.local',import.meta.url)));}catch(error){if(error.code!=='ENOENT')throw error;}
 const root=path.resolve(fileURLToPath(new URL('./dist/',import.meta.url))),port=Number(process.env.PORT||4173),host=process.env.HOST||'127.0.0.1';
@@ -21,7 +22,8 @@ if(db.embedded&&!process.env.DATABASE_PATH&&existsSync(oldFile)&&!await db.one('
 const isLoopback=['127.0.0.1','localhost','::1'].includes(host);
 const devPreviewAuth=process.env.NODE_ENV!=='production'&&isLoopback&&process.env.PLAYBOOK_DEV_PREVIEW_AUTH!=='false';
 const allowLoopbackOrigins=process.env.NODE_ENV!=='production'&&!process.env.PUBLIC_ORIGIN;
-const api=await createApi(db,{origin,secure:origin.startsWith('https://'),sendMail:emailDeliveryFromEnv(),devPreviewAuth,allowLoopbackOrigins});
+const redis=createRedis();
+const api=await createApi(db,{redis,origin,secure:origin.startsWith('https://'),sendMail:emailDeliveryFromEnv(),devPreviewAuth,allowLoopbackOrigins});
 // Deadlines live in the database, so work that came due while the app was down runs at the next start.
 const SERVER={running:{stop:'draining'},draining:{close:'closed'},closed:{}};
 let serverState='running',working=null;
@@ -60,7 +62,7 @@ function shutdown(){
  setTimeout(()=>process.exit(1),14000).unref();
  server.close(async()=>{
   await Promise.allSettled([...inFlight,working,refreshing]);
-  try{await db.close()}
+  try{redis?.close();await db.close()}
   catch(error){console.error('Database close failed',error.code);process.exitCode=1}
   finally{transitionServer('close')}
  });

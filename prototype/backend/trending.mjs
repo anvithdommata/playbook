@@ -11,8 +11,8 @@ async function loadTrending(){
  return {time:Date.now(),retrievedAt:new Date().toISOString(),provider:'Sleeper',lookbackHours:24,adds:format(adds),drops:format(drops),note:'Add/drop activity across Sleeper leagues. Not performance, injury news, projections, or availability in your league.'};
 }
 // Five-minute cache. If a refresh fails, the last list is served and marked stale with its original fetch time.
-export function createTrending({load=loadTrending,now=()=>Date.now()}={}){
- const source=createCachedSource({load,now,ttl:()=>300000});
+export function createTrending({redis,load=loadTrending,now=()=>Date.now()}={}){
+ const source=createCachedSource({redis,name:'trending',load,now,ttl:()=>300000});
  return async function getTrending(){
   const s=await source.get();
   if(s.status==='failed')throw s.error;

@@ -4,7 +4,7 @@ import { readLiveStatus } from './live-status.mjs';
 import { readModelReadiness, selectArtifact, fallbackContext } from './model-readiness.mjs';
 import { buildPredictionInputs, readPredictionCatalog } from './prediction-inputs.mjs';
 import { createFootballFeed } from './football-feed.mjs';
-import { getTrending } from './trending.mjs';
+import { createTrending, getTrending } from './trending.mjs';
 import { createPlayerResearch } from './player-research.mjs';
 // Public identities are limited to the two teams used by the sample workspace.
 const SAMPLE_TEAMS = ['CAR', 'GB'];
@@ -179,6 +179,7 @@ function clientNetwork(ip, family = isIP(ip)) {
 export async function createApi(
   db,
   {
+    redis,
     bucketCap = 50000,
     maxInFlight = Number(process.env.MAX_IN_FLIGHT || 128),
     origin = 'http://127.0.0.1:4173',
@@ -187,8 +188,8 @@ export async function createApi(
     devPreviewAuth = false,
     sendMail,
     mfaKey,
-    footballFeed = football,
-    trendingFeed = getTrending,
+    footballFeed = redis ? createFootballFeed({redis}) : football,
+    trendingFeed = redis ? createTrending({redis}) : getTrending,
     modelReadinessReader = readModelReadiness,
     playerResearch,
     nflData,
@@ -319,7 +320,7 @@ export async function createApi(
   });
   const engine = createLeagueEngine(db, { index, one, all, run, fail, transaction, audit });
   const catalog = createPlayerCatalog(db, { index, one, all, run, fail, transaction, audit });
-  const research = playerResearch || createPlayerResearch({ db, footballFeed });
+  const research = playerResearch || createPlayerResearch({ db, redis, footballFeed });
   const identity = createIdentity(db, {
     one,
     all,

@@ -13,14 +13,14 @@ const urlSafe=value=>{try{const u=new URL(value);return u.protocol==='https:'?u.
 const failure=(status,message)=>Object.assign(Error(message),{status});
 const byIdentity=(row,id,season,week=null)=>row&&String(row.player_id)===String(id)&&Number(row.season)===season&&row.season_type==='regular'&&(week===null?row.week===null:Number(row.week)===week);
 
-export function createPlayerResearch({db,footballFeed,fetcher=fetch,readPlayerMap=async()=>JSON.parse(await readFile(dataPath('sleeper-player-map.json'),'utf8')),now=()=>Date.now()}={}){
+export function createPlayerResearch({db,redis,footballFeed,fetcher=fetch,readPlayerMap=async()=>JSON.parse(await readFile(dataPath('sleeper-player-map.json'),'utf8')),now=()=>Date.now()}={}){
  const sources=new Map(),maxSources=500;
  const directorySource=createCachedSource({load:()=>readPlayerMap(),ttl:()=>60000,now});
  async function getJson(url,ttl){
   let cached=sources.get(url);
   if(!cached){
    if(sources.size>=maxSources)sources.delete(sources.keys().next().value);
-   cached=createCachedSource({
+   cached=createCachedSource({redis,name:'research:'+url,
     load:async()=>{
      const response=await fetcher(url,{signal:AbortSignal.timeout(10000)});
      if(!response.ok)throw Error('Provider returned '+response.status);
