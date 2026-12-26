@@ -1,7 +1,7 @@
 import { metrics } from './metrics.mjs';
 
 export function observeRequest(method, route, status, start) {
-  if (route.startsWith('/api/leagues/')) route = '/api/leagues/:id/' + route.slice(route.lastIndexOf('/') + 1);
+  if (route.startsWith('/api/leagues/') && route !== '/api/leagues/join') route = '/api/leagues/:id/' + route.slice(route.lastIndexOf('/') + 1);
   else if (route.startsWith('/api/players/')) route = '/api/players/:id/research';
   else if (route.startsWith('/api/stats/')) route = '/api/stats/:id';
   if (!['GET', 'POST', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'PATCH'].includes(method)) method = 'other';
