@@ -29,6 +29,20 @@ For the rolling restart, replacement pod and CPU checks, start with `-NoForward`
 
 The proxy uses [NGINX dynamic upstream resolution](https://nginx.org/en/docs/http/ngx_http_upstream_module.html#resolve). Kustomize restricts file loading to its own tree, so CI compares the two nginx.conf copies. The Compose resolver trusts only the tunnel container for client IPs. Kubernetes trusts no external IP header. Keep the app and metrics ports private. NetworkPolicy enforcement requires a supporting CNI.
 
-The Kubernetes scrape configuration assumes Prometheus (pod label app=prometheus) and a blackbox-exporter Service named probe on port 9115 in playbook. Mount prometheus-k8s.yml and alerts.yml together. The local Kubernetes overlay does not install the monitoring stack. The Postgres alert checks API readiness, so it also fires on proxy or application outages. Waiver lag is measured on completion. The retry panel counts delayed queue entries between attempts. No alert delivery destination is configured.
+The Kubernetes scrape configuration assumes Prometheus (pod label app=prometheus) and a blackbox-exporter Service named probe on port 9115 in playbook. Mount prometheus-k8s.yml and alerts.yml together. The local Kubernetes overlay does not install the monitoring stack. The Postgres alert checks API readiness, so it also fires on proxy or application outages. Waiver lag is measured on completion. The retry panel counts delayed queue entries between attempts.
 
 Terraform and the AWS overlay are offline examples. The optional tunnel is documented separately in tunnel/README.md.
+
+### Discord alerts for Compose
+
+Run `.\infra\compose.ps1 start -Monitoring` from `prototype` to create `.env.scale`. Alerts appear at http://127.0.0.1:9093 and stay local by default.
+
+1. In Discord, open **Server Settings → Integrations → Webhooks → New Webhook**. Select the channel, save and copy the webhook URL.
+2. Paste only the URL on one line in `prototype/.env.discord` (plain UTF-8 without a BOM). Add `DISCORD_WEBHOOK_FILE=./.env.discord` to `prototype/.env.scale`. Both files are git-ignored. Keep the URL private.
+3. Run `.\infra\compose.ps1 start -Monitoring` again. Send a test from PowerShell and allow about 30 seconds for the first message.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:9093/api/v2/alerts -ContentType application/json -Body '[{"labels":{"alertname":"DeliveryTest","severity":"info"},"annotations":{"summary":"Test alert. Check that this message reached the intended channel."}}]'
+```
+
+The test expires automatically. Discord sends a recovery message at the next five-minute group update. Ongoing alerts repeat every four hours. To disable delivery, remove the file setting from `.env.scale` and rerun the start command.

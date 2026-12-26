@@ -91,7 +91,12 @@ jobs:
           cmp infra/nginx.conf infra/k8s/base/nginx.conf
       - run: |
           docker run --rm -v "$PWD/infra/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$PWD/infra/resolver.conf:/etc/nginx/resolver.conf:ro" nginx:stable-alpine nginx -t
-          docker run --rm --entrypoint promtool -v "$PWD/infra/monitoring:/etc/prometheus:ro" prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml /etc/prometheus/prometheus-k8s.yml
+      - name: Check monitoring configs and alert rules
+        run: |
+          mount="$PWD/infra/monitoring:/cfg:ro"
+          docker run --rm --entrypoint promtool -v "$mount" prom/prometheus:v3.5.0 check config /cfg/prometheus.yml /cfg/prometheus-k8s.yml
+          docker run --rm --entrypoint promtool -v "$mount" prom/prometheus:v3.5.0 test rules /cfg/alerts.test.yml
+          docker run --rm --entrypoint amtool -v "$mount" prom/alertmanager:v0.28.1 check-config /cfg/alertmanager.yml /cfg/alertmanager-discord.yml
       - working-directory: prototype/infra/terraform
         run: |
           docker run --rm -v "$PWD:/src" -w /src hashicorp/terraform:1.12.2 init -backend=false

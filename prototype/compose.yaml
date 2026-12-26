@@ -96,6 +96,26 @@ services:
     image: prom/blackbox-exporter:v0.27.0
     cpus: 0.25
     mem_limit: 64m
+  alertmanager:
+    profiles: [monitoring]
+    image: prom/alertmanager:v0.28.1
+    ports: ["127.0.0.1:9093:9093"]
+    command:
+      - --config.file=/etc/alertmanager/alertmanager${DISCORD_WEBHOOK_FILE:+-discord}.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ./infra/monitoring:/etc/alertmanager:ro
+      - alert-state:/alertmanager
+    secrets: [discord_webhook]
+    cpus: 0.25
+    mem_limit: 128m
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, wget, -qO-, "http://127.0.0.1:9093/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
   prometheus:
     profiles: [monitoring]
     image: prom/prometheus:v3.5.0
@@ -132,6 +152,9 @@ services:
       edge: {ipv4_address: 172.29.188.3}
     cpus: 0.5
     mem_limit: 128m
+secrets:
+  discord_webhook:
+    file: ${DISCORD_WEBHOOK_FILE:-./infra/monitoring/empty}
 networks:
   edge:
     ipam:
@@ -140,4 +163,5 @@ volumes:
   postgres-data:
   redis-data:
   metrics:
+  alert-state:
   grafana:

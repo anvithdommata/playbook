@@ -1,0 +1,109 @@
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - name: Sustained failures and a late waiver
+    interval: 15s
+    input_series:
+      - series: 'playbook_http_request_duration_seconds_bucket{le="0.3"}'
+        values: '0+80x16'
+      - series: 'playbook_http_request_duration_seconds_bucket{le="1.0"}'
+        values: '0+100x16'
+      - series: 'playbook_http_request_duration_seconds_bucket{le="+Inf"}'
+        values: '0+100x16'
+      - series: 'playbook_http_request_duration_seconds_count{status="200"}'
+        values: '0+99x16'
+      - series: 'playbook_http_request_duration_seconds_count{status="503"}'
+        values: '0+1x16'
+      - series: playbook_http_shed_total
+        values: '0+30x16'
+      - series: 'playbook_job_lag_seconds_count{kind="waiver"}'
+        values: '0 1+0x15'
+      - series: 'playbook_job_lag_seconds_bucket{kind="waiver",le="60.0"}'
+        values: '0+0x16'
+      - series: playbook_redis_up
+        values: '0+0x16'
+      - series: 'probe_success{job="readiness"}'
+        values: '0+0x16'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ApiSlow
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: More than 5% of API requests take over 300 ms. Check database load in Grafana.
+      - eval_time: 4m
+        alertname: ApiErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: More than 0.1% of API requests failed. Check the web container logs for errors.
+      - eval_time: 4m
+        alertname: ApiOverloaded
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: The API refuses over one request per second. Check web CPU and database connections in Grafana.
+      - eval_time: 4m
+        alertname: LateWaiver
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: A waiver finished over a minute late. Check the worker logs for retries.
+      - eval_time: 4m
+        alertname: RedisDown
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: No server reports a Redis connection. Check the Redis container and Prometheus scrape targets.
+      - eval_time: 4m
+        alertname: PostgresOrApiDown
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: API readiness failed or the probe is missing. Check Postgres first, then the proxy and readiness probe.
+
+  - name: Idle API, rolling restart and on-time waivers
+    interval: 15s
+    input_series:
+      - series: 'playbook_http_request_duration_seconds_count{status="503",route="/api/ready"}'
+        values: '0 1+0x15'
+      - series: 'playbook_http_request_duration_seconds_count{status="200"}'
+        values: '9+0x16'
+      - series: playbook_http_shed_total
+        values: '4+0x16'
+      - series: 'playbook_job_lag_seconds_count{kind="waiver"}'
+        values: '0+1x16'
+      - series: 'playbook_job_lag_seconds_bucket{kind="waiver",le="60.0"}'
+        values: '0+1x16'
+      - series: 'playbook_redis_up{instance="a"}'
+        values: '1+0x16'
+      - series: 'playbook_redis_up{instance="b"}'
+        values: '0+0x8 1+0x7'
+      - series: 'probe_success{job="readiness"}'
+        values: '1 0 0 1+0x13'
+    alert_rule_test:
+      - {eval_time: 4m, alertname: ApiSlow, exp_alerts: []}
+      - {eval_time: 4m, alertname: ApiErrors, exp_alerts: []}
+      - {eval_time: 4m, alertname: ApiOverloaded, exp_alerts: []}
+      - {eval_time: 4m, alertname: LateWaiver, exp_alerts: []}
+      - {eval_time: 2m, alertname: RedisDown, exp_alerts: []}
+      - {eval_time: 30s, alertname: PostgresOrApiDown, exp_alerts: []}
+
+  - name: Missing telemetry must not hide outages
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RedisDown
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: No server reports a Redis connection. Check the Redis container and Prometheus scrape targets.
+      - eval_time: 2m
+        alertname: PostgresOrApiDown
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: API readiness failed or the probe is missing. Check Postgres first, then the proxy and readiness probe.
+      - {eval_time: 4m, alertname: ApiErrors, exp_alerts: []}
+      - {eval_time: 4m, alertname: ApiSlow, exp_alerts: []}
+      - {eval_time: 4m, alertname: ApiOverloaded, exp_alerts: []}
+      - {eval_time: 4m, alertname: LateWaiver, exp_alerts: []}

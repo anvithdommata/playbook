@@ -1,0 +1,7 @@
+route:
+  receiver: local
+receivers:
+  - name: local
+inhibit_rules:
+  - source_matchers: ['alertname="PostgresOrApiDown"']
+    target_matchers: ['alertname=~"ApiSlow|ApiErrors|ApiOverloaded"']

@@ -2,27 +2,47 @@ groups:
   - name: playbook
     rules:
       - alert: ApiSlow
-        expr: 'histogram_quantile(0.95, sum by (le) (rate(playbook_http_request_duration_seconds_bucket[5m]))) > 0.3'
-        for: 1m
+        expr: |
+          histogram_quantile(0.95, sum by (le) (
+            rate(playbook_http_request_duration_seconds_bucket{route!~"/api/(live|health|ready)"}[5m])
+          )) > 0.3
+        for: 2m
+        labels: {severity: warning}
         annotations:
-          summary: API p95 exceeds 300 ms
+          summary: More than 5% of API requests take over 300 ms. Check database load in Grafana.
       - alert: ApiErrors
-        expr: 'sum(rate(playbook_http_request_duration_seconds_count{status=~"5.."}[5m])) / sum(rate(playbook_http_request_duration_seconds_count[5m])) > 0.001'
-        for: 1m
+        expr: |
+          sum(rate(playbook_http_request_duration_seconds_count{route!~"/api/(live|health|ready)",status=~"5.."}[5m]))
+          / (sum(rate(playbook_http_request_duration_seconds_count{route!~"/api/(live|health|ready)"}[5m])) > 0)
+          > 0.001
+        for: 2m
+        labels: {severity: warning}
         annotations:
-          summary: More than 0.1% of requests failed
+          summary: More than 0.1% of API requests failed. Check the web container logs for errors.
+      - alert: ApiOverloaded
+        expr: sum(rate(playbook_http_shed_total[2m])) > 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: The API refuses over one request per second. Check web CPU and database connections in Grafana.
       - alert: LateWaiver
-        expr: 'sum(increase(playbook_job_lag_seconds_count{kind=~"waiver.*"}[5m])) > sum(increase(playbook_job_lag_seconds_bucket{kind=~"waiver.*",le="60"}[5m]))'
+        # Prometheus 3 normalizes the 60-second bucket label to 60.0.
+        expr: |
+          sum(increase(playbook_job_lag_seconds_count{kind=~"waiver.*"}[5m]))
+          > sum(increase(playbook_job_lag_seconds_bucket{kind=~"waiver.*",le="60.0"}[5m]))
         for: 1m
+        labels: {severity: warning}
         annotations:
-          summary: Waiver finished over 60 seconds late
+          summary: A waiver finished over a minute late. Check the worker logs for retries.
       - alert: RedisDown
-        expr: 'min(playbook_redis_up) == 0 or absent(playbook_redis_up)'
+        expr: max(playbook_redis_up) == 0 or absent(playbook_redis_up)
         for: 1m
+        labels: {severity: warning}
         annotations:
-          summary: Redis unavailable or telemetry missing
+          summary: No server reports a Redis connection. Check the Redis container and Prometheus scrape targets.
       - alert: PostgresOrApiDown
-        expr: 'probe_success == 0 or absent(probe_success)'
+        expr: (max(probe_success{job="readiness"}) or vector(0)) == 0
         for: 1m
+        labels: {severity: critical}
         annotations:
-          summary: Check Postgres, API readiness and probe
+          summary: API readiness failed or the probe is missing. Check Postgres first, then the proxy and readiness probe.
