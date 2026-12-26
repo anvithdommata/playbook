@@ -213,7 +213,7 @@ export async function createApi(
   };
   const nfl = nflData || createNflData(db);
   const assistant = createAssistant(db, {
-    readResearch, cliProviders: createCliProviders(),
+    readResearch, readTrending: trendingFeed, cliProviders: createCliProviders(),
     // The model's current forecast when one is imported, otherwise the archived example.
     readSnapshot: async (source) =>
       (source !== 'sleeper' && await nfl.snapshot()) ||
@@ -267,7 +267,7 @@ export async function createApi(
     pendingAllowed: (id) => engine.pendingAllowed(id),
     notify: (...args) => engine.notify(...args),
   });
-  const live = createLiveDrafts({db, redis, acceptsOrigin, cookieSessionRe, sessionUser, idleMs});
+  const live = createLiveDrafts({db, redis, acceptsOrigin, cookieSessionRe, rateLimit, idleMs});
   const engine = createLeagueEngine(db, { publishDraft: live.publish, index, one, all, run, fail, transaction, audit });
   const catalog = createPlayerCatalog(db, { index, one, all, run, fail, transaction, audit });
   const research = playerResearch || createPlayerResearch({ db, redis, footballFeed });

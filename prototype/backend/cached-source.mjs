@@ -23,7 +23,7 @@ async function shared(client,name,load,ttl,now){
    const value=await client.eval(claim,...args);
    if(value===1)break;
    if(value!==0){count('hit');return JSON.parse(value)}
-   if(Date.now()>=until)return load().then(data=>({data,at:now()}));
+   if(Date.now()>=until)throw Error('Cache lock timed out');
    await sleep(delay);
   }
  }catch{return {data:await load(),at:now()}}

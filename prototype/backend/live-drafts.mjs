@@ -7,7 +7,7 @@ import { metrics } from './metrics.mjs';
 const buses = new WeakMap();
 const prefix = 'pb:draft:';
 
-export function createLiveDrafts({ db, redis, acceptsOrigin, cookieSessionRe, sessionUser, idleMs }) {
+export function createLiveDrafts({ db, redis, acceptsOrigin, cookieSessionRe, rateLimit, idleMs }) {
   if (!buses.has(db)) buses.set(db, new EventEmitter());
   const bus = buses.get(db);
 
@@ -73,13 +73,16 @@ export function createLiveDrafts({ db, redis, acceptsOrigin, cookieSessionRe, se
       });
     }
 
-    async function check(ws) {
+    async function membership(hash, league) {
       const now = Date.now();
-      const row = await db.one(`SELECT (d.state::json->>'revision') AS revision
+      return db.one(`SELECT (d.state::json->>'revision') AS revision
         FROM sessions s JOIN members m ON m.user_id=s.user_id
         LEFT JOIN drafts d ON d.league=m.league_id
         WHERE s.hash=? AND m.league_id=? AND s.expires>? AND (s.last_seen IS NULL OR s.last_seen>?)`,
-        ws.hash, ws.league, now, now - idleMs);
+        hash, league, now, now - idleMs);
+    }
+    async function check(ws) {
+      const row = await membership(ws.hash, ws.league);
       if (!row) return ws.close(1008);
       send(ws, JSON.stringify({sync: Number(row.revision || 0)}));
     }
@@ -96,11 +99,9 @@ export function createLiveDrafts({ db, redis, acceptsOrigin, cookieSessionRe, se
         const league = url.searchParams.get('league');
         pending++;
         try {
-          const user = await sessionUser(token, Date.now());
-          if (!user) return reject(401);
-          if (!league || !await db.one('SELECT 1 FROM members WHERE league_id=? AND user_id=?', league, user.id))
-            return reject(403);
+          await rateLimit(req, '/ws', Date.now(), token);
           const hash = createHash('sha256').update(token).digest('hex');
+          if (!league || !await membership(hash, league)) return reject(403);
           if ((sessions.get(hash) || 0) >= 5) return reject(429);
           if (closing || !ready) return reject(503);
           wss.handleUpgrade(req, socket, head, ws => {
@@ -116,7 +117,15 @@ export function createLiveDrafts({ db, redis, acceptsOrigin, cookieSessionRe, se
               metrics.wsMessages.inc({direction: 'in'});
               ws.close(1008);
             });
+            // Stagger checks by connection time instead of querying every session at once.
+            const pulse = setInterval(() => {
+              if (!ws.alive) return ws.terminate();
+              ws.alive = false;
+              ws.ping();
+              check(ws).catch(() => ws.close(1012));
+            }, 30000).unref();
             ws.on('close', () => {
+              clearInterval(pulse);
               metrics.wsConnections.dec();
               room.delete(ws);
               if (!room.size) rooms.delete(league);
@@ -128,20 +137,12 @@ export function createLiveDrafts({ db, redis, acceptsOrigin, cookieSessionRe, se
             check(ws).catch(() => ws.close(1012));
           });
         } finally { pending--; }
-      } catch { reject(503); }
+      } catch (error) { reject(error.status === 429 ? 429 : 503); }
     }
     server.on('upgrade', upgrade);
-    const pulse = setInterval(() => {
-      for (const ws of wss.clients) {
-        if (!ws.alive) { ws.terminate(); continue; }
-        ws.alive = false;
-        ws.ping();
-        check(ws).catch(() => ws.close(1012));
-      }
-    }, 30000).unref();
     return () => {
+      if (closing) return;
       closing = true;
-      clearInterval(pulse);
       bus.off('draft', deliver);
       restart();
       setTimeout(() => { for (const ws of wss.clients) ws.terminate(); }, 1500).unref();

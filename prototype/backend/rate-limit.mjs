@@ -75,7 +75,7 @@ export function createRateLimit(redis, bucketCap, fail) {
       ['GET', 'HEAD'].includes(req.method) &&
       (route === '/api/auth/me' || route === '/api/auth/mfa/status');
     const auth = route.startsWith('/api/auth/') && !safeAuthRead;
-    const network = clientNetwork(ip, family);
+    const network = createHash('sha256').update(clientNetwork(ip, family)).digest('hex');
     const scope = auth ? 'auth' : token ? 'session' : 'network';
     const id = scope === 'session' ? createHash('sha256').update(token).digest('hex') : network;
     const key = 'pb:limit:' + scope + ':' + id;

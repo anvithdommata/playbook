@@ -176,7 +176,7 @@ export async function openDatabase(
             }),
           );
           // A failed notification must never retry a committed transaction.
-          for (const callback of callbacks) Promise.resolve().then(callback).catch(error =>
+          for (const callback of callbacks) await Promise.resolve().then(callback).catch(error =>
             console.error('After commit:', error.name));
           return result;
         } catch (error) {
