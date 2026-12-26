@@ -26,7 +26,7 @@ export function createLiveDrafts({ db, redis, acceptsOrigin, cookieSessionRe, ra
     }
   }
 
-  function attach(server) {
+  function attach(server, helper) {
     const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
     const sessions = new Map(), rooms = new Map();
     const sub = redis?.subscriber();
@@ -92,6 +92,7 @@ export function createLiveDrafts({ db, redis, acceptsOrigin, cookieSessionRe, ra
       const reject = status => socket.end('HTTP/1.1 ' + status + ' Rejected\r\nConnection: close\r\n\r\n');
       try {
         const url = new URL(req.url, 'http://localhost');
+        if (helper && url.pathname === '/helper') return helper.upgrade(req, socket, head, rateLimit);
         if (url.pathname !== '/ws' || !acceptsOrigin(req.headers.origin)) return reject(403);
         if (closing || !ready || wss.clients.size + pending >= 5000) return reject(503);
         const token = cookieSessionRe.exec(req.headers.cookie || '')?.[1];

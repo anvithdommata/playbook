@@ -95,6 +95,16 @@ export const steps = [
   SELECT s.league,n.week,n.locks_at FROM seasons s JOIN nfl_weeks n ON n.season=s.year
   WHERE n.locks_at>s.created AND NOT EXISTS(SELECT 1 FROM league_weeks w WHERE w.league=s.league AND w.week=n.week);
  `)),
+ db=>db.exec(bytes(`
+ CREATE TABLE helper_codes(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  selector TEXT UNIQUE NOT NULL, digest TEXT NOT NULL, expires BIGINT NOT NULL, attempts INT NOT NULL);
+ CREATE TABLE helper_devices(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  digest TEXT UNIQUE NOT NULL, created BIGINT NOT NULL, host TEXT, connection TEXT, seen BIGINT, health TEXT);
+ CREATE UNIQUE INDEX helper_connection ON helper_devices(connection);
+ CREATE INDEX helper_owner ON helper_devices(user_id,created);
+ CREATE TABLE helper_requests(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  request TEXT NOT NULL, expires BIGINT NOT NULL);
+ `)),
 ];
 
 const applied=async db=>(await db.one('SELECT coalesce(max(version),0) AS version FROM schema_migrations')).version;
