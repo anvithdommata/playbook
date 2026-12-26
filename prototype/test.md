@@ -125,7 +125,7 @@ checks at 1280 dark and 390 light.
    - Local CLI cards: Claude Code, Codex CLI and Antigravity (AGY) with its "Sign in: agy login" hint. Re-check CLIs.
    - Change provider, model and effort in the drawer. Check that the change shows in Account without a reload, and the reverse.
    - Rapid toggling must not leave stale state.
-   - The disconnected bring-your-own-model option and any unconfigured option (e.g. LangChain backup with no key, a CLI that is not installed or signed in) show as disabled with a reason. Forcing a select via `fetch('/api/assistant/providers/select',...)` for one returns 409 `PROVIDER_UNAVAILABLE` and leaves the saved choice unchanged.
+   - CLIs that are missing or signed out appear disabled with a reason. Forcing a select via `fetch('/api/assistant/providers/select',...)` for one returns 409 `PROVIDER_UNAVAILABLE` and leaves the saved choice unchanged.
    - The OpenRouter connect button: confirm it starts the flow, then cancel. Do not complete it.
    - Send **exactly one** short prompt ("who should I start at flex? one sentence"), using the cheapest model and effort available. Record the latency, the response attribution line, and Confirm-gated actions. Do not confirm any action.
 4. **Leagues (`#leagues`)**

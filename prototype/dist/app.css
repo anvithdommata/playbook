@@ -762,14 +762,9 @@ html.has-compare-bar #toast,html.has-compare-bar .op-toast{bottom:calc(20px + va
 .am-cli-controls select{min-height:40px;font-size:var(--fs-sm)}
 .am-cli-controls .button{min-height:40px;min-width:84px}
 #assistant-model-panel .button.primary[aria-pressed="true"]:disabled{opacity:1;cursor:default}
-.am-backup-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 12px;padding:12px 14px;border:1px solid var(--line2);border-radius:var(--r-md);background:var(--raise)}
-.am-backup-row.is-active{border-color:var(--fg)}
+.am-device-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 12px;padding:12px 14px;border:1px solid var(--line2);border-radius:var(--r-md);background:var(--raise)}
 .am-connect-card,.am-section.am-connect-card{padding:16px;margin-top:0;border:1px solid var(--line2);border-radius:var(--r-md);background:var(--raise)}
 .am-connect-card .am-section-head{margin-bottom:0;align-items:center}
-.am-meter{margin-top:10px}
-.am-meter-top{display:flex;justify-content:space-between;font:500 11px var(--mono);color:var(--mut);margin-bottom:6px}
-.am-bar{height:6px;border-radius:3px;background:var(--soft);overflow:hidden}
-.am-bar i{display:block;height:100%;background:var(--fg)}
 .am-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .am-dot{width:8px;height:8px;border-radius:50%;background:var(--up);display:inline-block;flex:none}
 .am-dot.is-ready{background:var(--up)}
@@ -1071,7 +1066,6 @@ html.in-frame .brand-reveal,html[data-motion="off"] .brand-reveal{display:none!i
 @media (max-width:900px){
   .pb-action-dialog{width:100%;max-width:none}
 }
-.am-backup-row.is-unusable{background:var(--panel)}
 /* duel board (matchup-view.js) */
 .duel-board{display:grid;gap:6px;padding:16px;border:1px solid var(--line2);border-radius:var(--r-xl);background:var(--panel)}
 .duel-masthead,.duel-scoreline{display:grid;grid-template-columns:minmax(0,1fr) 72px minmax(0,1fr);align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line2)}
@@ -1367,7 +1361,6 @@ html.in-frame .dashboard-header,html.in-frame.m-has-tabbar .m-tabbar,html.in-fra
 .saved-standings td:not(:nth-child(2)){font-family:var(--mono);font-variant-numeric:tabular-nums}
 .player-compare-select{min-width:200px}
 .interactive-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:12px}
-.am-allowance{font:500 11px var(--mono);color:var(--mut)}
 @media (max-width:900px){
   .draft-board{grid-template-columns:1fr}
   .draft-available .pb-list{max-height:none}

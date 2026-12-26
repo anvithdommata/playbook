@@ -20,7 +20,7 @@ async function apiJson(page, path, body) {
 }
 
 try {
-  // ---------------- 1. B-001: Unconfigured LangChain disabled + 409 PROVIDER_UNAVAILABLE revert & sync ----------------
+  // ---------------- 1. B-001: 409 PROVIDER_UNAVAILABLE revert & sync ----------------
   {
     const app = await startApp();
     const APP = app.url;
@@ -63,7 +63,6 @@ try {
           hint: null,
         },
       ],
-      langchain: { available: true, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
     };
     let rejectCodexWith409 = false;
     let providersGetCount = 0;
@@ -95,18 +94,10 @@ try {
     const nativeDialogs = [];
     page.on('dialog', (d) => { nativeDialogs.push(d.message()); d.dismiss(); });
     await page.goto(`${APP}/#account`, { waitUntil: 'networkidle' });
-    await page.locator('#assistant-model-panel [data-am-use-langchain]').waitFor({ timeout: 5000 });
+    await page.locator('#assistant-model-panel [data-am-cli-use="codex"]').waitFor({ timeout: 5000 });
 
-    // Unconfigured LangChain disabled in Account with clear reason
-    assert.equal(await page.locator('#assistant-model-panel [data-am-use-langchain]').isDisabled(), true, 'B-001: Account LangChain button must be disabled when unconfigured');
-    assert.match(await page.locator('#assistant-model-panel').textContent(), /Not configured on this server/, 'B-001: Account must explain LangChain is not configured');
-
-    // Open Assistant drawer and verify LangChain option is disabled with reason
     await page.locator('#assistant-trigger').click();
     await page.locator('#asw-provider').waitFor({ timeout: 5000 });
-    const lcOpt = await page.locator('#asw-provider option[value="langchain"]').evaluate((o) => ({ disabled: o.disabled, text: o.textContent }));
-    assert.equal(lcOpt.disabled, true, 'B-001: Drawer LangChain option must be disabled when unconfigured');
-    assert.match(lcOpt.text || '', /Not configured on this server/, 'B-001: Drawer LangChain option must state reason');
 
     // Simulate stale state -> server returns 409 PROVIDER_UNAVAILABLE on selecting codex
     rejectCodexWith409 = true;
@@ -122,7 +113,7 @@ try {
     assert.equal(await page.locator('#assistant-model-panel [data-am-cli-use="codex"]').isDisabled(), true, 'B-001: Account panel must sync after drawer 409 re-fetch');
     assert.match(await page.locator('#assistant-model-panel .am-active-pill').textContent(), /Claude Code/, 'B-001: Account active pill must match server active provider');
     assert.deepEqual(nativeDialogs, [], 'B-001: zero native dialogs');
-    console.log('PASS B-001: unconfigured LangChain disabled with reason in Account & Drawer; 409 PROVIDER_UNAVAILABLE alerts inline, re-fetches, reverts <select>, and syncs Drawer + Account');
+    console.log('PASS B-001: 409 PROVIDER_UNAVAILABLE alerts inline, re-fetches, reverts <select>, and syncs Drawer + Account');
     await ctx.close();
     } finally {
       await app.close();

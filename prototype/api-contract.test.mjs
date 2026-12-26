@@ -392,10 +392,6 @@ await seed(db);
 }
 {
  const base='/api/assistant/providers';
- let key='private';
- const options={
-  getConfig:async()=>({key,model:'gemini-3.1-flash-lite',thinking:'low'}),
- };
  let probes=0;
  const cliProviders=createCliProviders({
   env:{}, resolve:command=>({command}),
@@ -405,8 +401,8 @@ await seed(db);
    return {code:0,stdout:cli.command==='codex'?'Logged in using ChatGPT':cli.command==='agy'?'Please sign in':'{"loggedIn":false}'};
   },
  });
- const enabled=await createApi(db,{origin,assistantOptions:{...options,cliProviders}});
- const disabled=await createApi(db,{origin,assistantOptions:{...options,cliProviders:createCliProviders({env:{NODE_ENV:'production'}})}});
+ const enabled=await createApi(db,{origin,assistantOptions:{cliProviders}});
+ const disabled=await createApi(db,{origin,assistantOptions:{cliProviders:createCliProviders({env:{NODE_ENV:'production'}})}});
  const select=async (body,handler=enabled)=>await request(handler,base+'/select',headers,'POST',[JSON.stringify(body)]);
  for(const [path,method] of [[base,'GET'],[base+'/select','POST'],[base+'/refresh','POST']]){
   const wrong=await request(enabled,path,headers,'DELETE');
@@ -430,9 +426,8 @@ await seed(db);
  assert.deepEqual((await request(disabled,base,headers)).body.cliProviders,[]);
  const initial=await request(enabled,base,headers);
  assert.equal(initial.status,200);
- assert.equal(initial.body.active.mode,'langchain');
- assert.equal(initial.body.langchain.available,true);
- assert.equal(initial.body.langchain.configured,true);
+ assert.equal(initial.body.active.mode,'cli');
+ assert.equal('langchain' in initial.body,false);
  assert.equal('byom' in initial.body,false);
  assert.equal(initial.body.localCliEnabled,true);
  assert.equal(initial.body.cliProviders.length,3);
@@ -450,14 +445,13 @@ await seed(db);
  assert.equal(selected.status,200);
  assert.deepEqual(selected.body.active,chosen);
  assert.deepEqual((await request(enabled,base,headers)).body.active,chosen);
- assert.equal((await request(disabled,base,headers)).body.active.mode,'langchain');
+ assert.equal((await request(disabled,base,headers)).body.active.mode,'none');
  const audits=async ()=>(await db.one("SELECT count(*) n FROM audit WHERE action='assistant.provider.select'")).n;
  const preference=async ()=>await db.one("SELECT * FROM assistant_preferences WHERE user_id='admin'");
  const saved=await preference();
  assert.equal(saved.provider,'codex');
  assert.equal(await audits(),1);
- key='';
- for(const body of [{mode:'langchain'},cli,{...cli,provider:'agy'}]){
+ for(const body of [cli,{...cli,provider:'agy'}]){
   const result=await select(body);
   assert.equal(result.status,409);
   assert.equal(result.body.code,'PROVIDER_UNAVAILABLE');
@@ -466,7 +460,6 @@ await seed(db);
   assert.deepEqual((await request(enabled,base,headers)).body.active,chosen);
   assert.equal(await audits(),1);
  }
- key='private';
  const status=(await request(enabled,'/api/assistant/status',headers)).body;
  assert.equal(status.mode,'cli');
  assert.equal(status.activeProvider,'codex');
@@ -479,10 +472,9 @@ await seed(db);
  assert.equal((await request(enabled,base+'/refresh',headers,'POST',['{'])).status,400);
  assert.deepEqual((await request(enabled,base+'/refresh',headers,'POST',['{}'])).body.active,chosen);
  assert.equal(probes,12);
- const shared=await select({mode:'langchain'});
- assert.equal(shared.status,200);
- assert.deepEqual(shared.body.active,initial.body.active);
- assert.equal(await audits(),2);
+ assert.equal((await select({mode:'langchain'})).status,400);
+ assert.deepEqual(await preference(),saved);
+ assert.equal(await audits(),1);
  await db.run("UPDATE assistant_preferences SET mode='cli',provider='claude',model='claude-opus-5-6',effort='high' WHERE user_id='admin'");
  const active=(await request(enabled,base,headers)).body.active;
  assert.deepEqual(active,{...cli,model:'claude-opus-5-6',effort:'high'});
@@ -493,13 +485,13 @@ await seed(db);
  console.log('Assistant provider API passed');
 }
 {
- // Production mode: shared Gemini is disabled, CLI defaults off, stored rows stay byte-identical, non-assistant routes work.
+ // Production defaults and stored-row preservation.
  const prevEnv=process.env.NODE_ENV;
  const prevCli=process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS;
  const prodDb=await openDatabase(':memory:');
  try{
   await seed(prodDb);
-  let invokeCalls=0,cliCalls=0,cliProbes=0;
+  let cliProbes=0;
   const prodCli=createCliProviders({
    resolve:command=>({command}),
    run:async(cli,args)=>{
@@ -509,8 +501,6 @@ await seed(db);
    },
   });
   const prodApi=await createApi(prodDb,{origin,assistantOptions:{
-   getConfig:async()=>({key:'AIzaFakeProdKey0000000000000000',model:'gemini-3.1-flash-lite',thinking:'low'}),
-   invoke:async()=>{invokeCalls++;return {text:'shared local reply'}},
    cliProviders:prodCli,
    readResearch:null,
    readSnapshot:async()=>({week:7,season:2026,issuedAt:'2026-10-25T00:00:00Z',status:'EXPERIMENTAL',note:'Archived',players:[{id:'a',name:'Alpha',position:'WR',team:'CAR',playbook:12,sleeper:10}]}),
@@ -525,7 +515,7 @@ await seed(db);
   await prodDb.run("INSERT INTO assistant_credentials VALUES('admin','openrouter','openrouter/auto','encrypted-bytes','…1234','oauth',10)");
   await prodDb.run("INSERT INTO assistant_oauth VALUES('admin','verifier-bytes',11)");
 
-  // In production with default CLI setting (off): Gemini key ignored, CLI off, mode 'none', 409 NO_AI_CONNECTED.
+  // In production with default CLI setting (off): CLI off, mode 'none', 409 NO_AI_CONNECTED.
   process.env.NODE_ENV='production';
   delete process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS;
   for(const savedMode of [null,'langchain','byom']){
@@ -538,15 +528,11 @@ await seed(db);
    assert.deepEqual(prov.body.active,none);
    assert.equal(prov.body.localCliEnabled,false);
    assert.deepEqual(prov.body.cliProviders,[]);
-   assert.equal(prov.body.langchain.available,false);
-   assert.equal(prov.body.langchain.configured,false);
    const st=await request(prodApi,'/api/assistant/status',headers);
    assert.equal(st.status,200);
    assert.equal(st.body.mode,'none');assert.equal(st.body.configured,false);assert.equal(st.body.ownModel,false);
    assert.equal(st.body.provider,null);assert.equal(st.body.model,null);assert.equal(st.body.tokens,null);
-   for(const k of ['minuteRequestLimit','dailyRequestLimit','globalDailyRequestLimit','maxConcurrent','maxOutputTokens'])
-    assert.equal(st.body[k],null);
-   assert.equal((await request(prodApi,'/api/assistant/providers/select',headers,'POST',[JSON.stringify({mode:'langchain'})])).status,403);
+   assert.equal((await request(prodApi,'/api/assistant/providers/select',headers,'POST',[JSON.stringify({mode:'langchain'})])).status,400);
    assert.equal((await request(prodApi,'/api/assistant/providers/select',headers,'POST',[JSON.stringify({mode:'byom'})])).status,400);
    assert.equal((await request(prodApi,'/api/assistant/providers/select',headers,'POST',[JSON.stringify({mode:'cli',provider:'codex'})])).status,403);
    const ans=await request(prodApi,'/api/assistant',headers,'POST',[JSON.stringify({question:'Explain Playbook projections'})]);
@@ -555,7 +541,6 @@ await seed(db);
    // Stored rows byte-identical before and after providers/status/select/answer.
    assert.deepEqual(await snapTables(),before);
   }
-  assert.equal(invokeCalls,0);
   assert.equal(cliProbes,0);
 
   // Free local assistant answers + non-assistant routes still work in production with no AI.
@@ -566,16 +551,14 @@ await seed(db);
   assert.equal((await request(prodApi,'/api/leagues',headers)).status,200);
   assert.equal((await request(prodApi,'/api/watchlist',headers)).status,200);
 
-  // Production with PLAYBOOK_LOCAL_CLI_PROVIDERS=true: CLI works, langchain still disabled (403).
+  // Production with explicit CLI opt-in.
   process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS='true';
   const prodWithCli=await request(prodApi,'/api/assistant/providers',headers);
   assert.equal(prodWithCli.body.localCliEnabled,true);
   assert.deepEqual(prodWithCli.body.active,{mode:'cli',provider:'codex',model:'',effort:'low'});
-  assert.equal(prodWithCli.body.langchain.available,false);
-  assert.equal(prodWithCli.body.langchain.configured,false);
-  assert.equal((await request(prodApi,'/api/assistant/providers/select',headers,'POST',[JSON.stringify({mode:'langchain'})])).status,403);
+  assert.equal((await request(prodApi,'/api/assistant/providers/select',headers,'POST',[JSON.stringify({mode:'langchain'})])).status,400);
 
-  // Locally (non-production): saved byom row or credential-only user picks usable CLI, or 'none' when CLI off — NEVER langchain unless explicitly selected.
+  // Local CLI disabled.
   process.env.NODE_ENV='test';
   process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS='false';
   for(const savedMode of [null,'byom']){
@@ -584,24 +567,20 @@ await seed(db);
    const before=await snapTables();
    const prov=await request(prodApi,'/api/assistant/providers',headers);
    assert.deepEqual(prov.body.active,none);
-   assert.equal(prov.body.langchain.available,true);
-   assert.equal(prov.body.langchain.configured,true);
    const ans=await request(prodApi,'/api/assistant',headers,'POST',[JSON.stringify({question:'Explain Playbook projections'})]);
    assert.equal(ans.status,409);
    assert.equal(ans.body.code,'NO_AI_CONNECTED');
    assert.deepEqual(await snapTables(),before);
   }
-  // Enable CLI locally: former BYOM user auto-picks usable CLI instead of langchain.
+  // Local CLI enabled.
   delete process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS;
   assert.deepEqual((await request(prodApi,'/api/assistant/providers',headers)).body.active,{mode:'cli',provider:'codex',model:'',effort:'low'});
-  // Same user locally CAN explicitly pick langchain, and then shared Gemini works with its limits.
-  assert.equal((await request(prodApi,'/api/assistant/providers/select',headers,'POST',[JSON.stringify({mode:'langchain'})])).status,200);
-  const localAns=await request(prodApi,'/api/assistant',headers,'POST',[JSON.stringify({question:'Explain Playbook projections'})]);
-  assert.equal(localAns.status,200);
-  assert.equal(localAns.body.answer,'shared local reply');
-  assert.equal(invokeCalls,1);
-  assert.equal(cliCalls,0);
-  console.log('Production Gemini disablement, BYOM removal and stored-row preservation passed');
+  await prodDb.run("UPDATE assistant_preferences SET mode='langchain' WHERE user_id='admin'");
+  const before=await snapTables();
+  assert.deepEqual((await request(prodApi,'/api/assistant/providers',headers)).body.active,none);
+  assert.equal((await request(prodApi,'/api/assistant/status',headers)).body.mode,'none');
+  assert.deepEqual(await snapTables(),before);
+  console.log('CLI defaults, retired preferences and stored-row preservation passed');
  }finally{
   if(prevEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=prevEnv;
   if(prevCli===undefined)delete process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS;else process.env.PLAYBOOK_LOCAL_CLI_PROVIDERS=prevCli;

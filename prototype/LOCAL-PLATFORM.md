@@ -67,11 +67,11 @@ The whole stack runs on this PC with Docker Compose or Docker Desktop's Kubernet
 
 ## Assistant setup
 
-Playbook supports signed-in local CLI plans (Claude Code, Codex CLI, or Antigravity). For local development only, you can also paste a Gemini API key into `.env.local` after `GOOGLE_API_KEY=` as a shared backup; it is never used when `NODE_ENV=production`. Never paste keys in chat, a browser field, source code or a shell command. Local Gemini selects Gemini 3.1 Flash-Lite, explicit low thinking, at most 700 total output tokens, and no retries or paid search; CLI plans skip owner-quota caps while keeping all safety, sandbox, privacy, confirmation and chart guardrails. No account email, password, invite code, other-user bids, full model, or model weights are included in prompts.
+Each person uses a signed-in Claude Code, Codex CLI or Antigravity plan. Prompts exclude email addresses, passwords, invite codes, other managers’ bids and model weights.
 
 Assistant tests use fake providers and never make external model or CLI calls. Prompts and conversation messages are not saved by Playbook.
 
-See [Assistant controls](ASSISTANT-CONTROLS.md) for the server-side system prompt, local CLI limits, and local-only Gemini backup quotas.
+See [Assistant controls](ASSISTANT-CONTROLS.md) for the server-side system prompt and local CLI limits.
 
 Current integration: [Read-only assistant tools](ASSISTANT-TOOLS.md) supersedes the earlier partial-roster description. Native full rosters, saved starters, scoring, locks and matchup now connect to bounded LangChain tools; current news/game feeds remain pending. Comparisons and eligible single-swap previews use dated matching forecasts and deterministic decision cards.
 

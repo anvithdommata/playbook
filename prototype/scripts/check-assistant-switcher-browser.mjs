@@ -1,11 +1,11 @@
 // Playwright browser verification for Assistant CLI Provider Switcher & Connect your AI states:
 // 1. Signed-out #account & Assistant drawer: 0 HTTP 401 requests, 0 console/page errors, no BYOM/API-key text.
 // 2. Signed-in CLI active matrix: 390, 1280, and 1920 (dark & light), real pointer clicks,
-//    switching CLI/model/effort/LangChain, focus preservation, live cross-panel sync, 0 .op-skel.
+//    switching CLI/model/effort, focus preservation, live cross-panel sync, 0 .op-skel.
 // 3. Mode 'none' + CLI available (local): Account & Drawer show Connect your AI + hints + Re-check,
-//    Gemini hidden when available:false, real pointer click on Re-check works.
-// 4. Mode 'none' + hosted (localCliEnabled:false, langchain.available:false): Account & Drawer show hosted
-//    Connect your AI copy, no dead Re-check button, Gemini hidden, other routes work normally with 0 errors.
+//    real pointer click on Re-check works.
+// 4. Mode 'none' + hosted (localCliEnabled:false): Account & Drawer show hosted
+//    Connect your AI copy, no dead Re-check button, other routes work normally with 0 errors.
 // 5. Drawer 409 NO_AI_CONNECTED: shows calm Option E connect state (no red error), keeps typed question
 //    in #assistant-question, link to Account present, input stays usable for free local answers (200).
 // 6. Regressions preserved: S7/S11 concurrent & rapid cross-panel switching + failure reconciliation,
@@ -19,7 +19,7 @@ import { launchBrowser, startApp } from './check-lib-browser.mjs';
 const shotsDir = process.env.SHOTS_DIR || '';
 if (shotsDir) await mkdir(shotsDir, { recursive: true });
 
-function makeProvidersFixture({ langchainAvailable = true, langchainConfigured = true } = {}) {
+function makeProvidersFixture() {
   return {
     localCliEnabled: true,
     active: { mode: 'cli', provider: 'claude', model: 'claude-opus-5-6', effort: 'low' },
@@ -78,12 +78,6 @@ function makeProvidersFixture({ langchainAvailable = true, langchainConfigured =
         hint: 'Sign in: agy login',
       },
     ],
-    langchain: {
-      available: langchainAvailable,
-      configured: langchainAvailable && langchainConfigured,
-      model: 'gemini-3.1-flash-lite',
-      thinking: 'low',
-    },
   };
 }
 
@@ -135,7 +129,6 @@ function makeNoneLocalFixture() {
         hint: 'Sign in: agy login',
       },
     ],
-    langchain: { available: false, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
   };
 }
 
@@ -144,7 +137,6 @@ function makeNoneHostedFixture() {
     localCliEnabled: false,
     active: { mode: 'none', provider: null, model: null, effort: null },
     cliProviders: [],
-    langchain: { available: false, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
   };
 }
 
@@ -154,10 +146,10 @@ function makeStatusFrom(prov) {
   const own = active.mode === 'cli';
   const none = active.mode === 'none';
   return {
-    configured: own ? !!cli?.usable : none ? false : !!(prov.langchain?.available && prov.langchain?.configured),
+    configured: !!cli?.usable,
     mode: active.mode,
-    provider: own ? (cli?.label || active.provider) : none ? null : 'Playbook (Gemini)',
-    model: own ? active.model : none ? null : prov.langchain.model,
+    provider: own ? (cli?.label || active.provider) : null,
+    model: active.model,
     ownModel: own,
     thinking: none ? null : (active.effort || 'low'),
     activeProvider: active.provider,
@@ -165,18 +157,6 @@ function makeStatusFrom(prov) {
     activeEffort: active.effort,
     localCliEnabled: prov.localCliEnabled,
     cliProviders: prov.cliProviders,
-    minuteRequestLimit: own || none ? null : 10,
-    globalDailyRequestLimit: own || none ? null : 1000,
-    maxConcurrent: own || none ? null : 2,
-    maxOutputTokens: own || none ? null : 1200,
-    dailyRequestLimit: own || none ? null : 50,
-    tokens: none
-      ? null
-      : {
-          share: 20,
-          fiveHour: { limit: 50000, used: 10000, remaining: 40000 },
-          week: { limit: 500000, used: 25000, remaining: 475000 },
-        },
   };
 }
 
@@ -294,7 +274,7 @@ try {
     ['dark', '1920', 1920, 960],
   ]) {
     const mobile = width < 500;
-    const providersState = makeProvidersFixture({ langchainAvailable: true, langchainConfigured: true });
+    const providersState = makeProvidersFixture();
     const selectPosts = [];
     providersState.devices = [
       {id:'aabbcc', created:Date.now(), connected:true},
@@ -341,8 +321,6 @@ try {
           const cli = providersState.cliProviders.find((c) => c.id === body.provider);
           if (!cli || !cli.usable) return json({ error: cli?.hint || 'Selected CLI is unavailable', code: 'PROVIDER_UNAVAILABLE' }, 409);
           providersState.active = { mode: 'cli', provider: body.provider, model: body.model ?? '', effort: body.effort || 'low' };
-        } else if (body.mode === 'langchain') {
-          providersState.active = { mode: 'langchain', provider: 'gemini', model: providersState.langchain.model, effort: providersState.langchain.thinking };
         } else {
           return json({ error: 'Invalid assistant mode.', code: 'VALIDATION' }, 400);
         }
@@ -444,15 +422,8 @@ try {
       assert.deepEqual(selectPosts.at(-1), { mode: 'cli', provider: 'codex', model: 'gpt-6.3-astra', effort: 'high' });
       assert.match(await page.locator('#assistant-model-panel .am-active-pill').textContent() || '', /Codex CLI · GPT-6\.3 Astra · High effort/);
 
-      // Switch to LangChain backup -> fresh /assistant/status loads token limits, Effort hides
-      await page.locator('#asw-provider').selectOption('langchain');
-      await page.waitForFunction(() => document.querySelector('#assistant-limits')?.textContent.includes('40,000 of 50,000'));
-      assert.deepEqual(selectPosts.at(-1), { mode: 'langchain' });
-      assert.equal(await page.locator('#asw-effort').evaluate((el) => !!el.closest('[hidden]')), true);
-
-      // Switch back to CLI -> old limit/token numbers clear immediately
       await page.locator('#asw-provider').selectOption('cli:claude');
-      await page.waitForFunction(() => document.querySelector('#assistant-limits')?.textContent.includes('Claude Code') && !document.querySelector('#assistant-limits')?.textContent.includes('40,000'));
+      await page.waitForFunction(() => document.querySelector('#assistant-limits')?.textContent.includes('Claude Code'));
 
       // Real pointer click on drawer Refresh
       const prevRefresh = refreshCount;
@@ -486,7 +457,7 @@ try {
     await ctx.close();
   }
 
-  // 3. Mode 'none' + CLI available (local) AND Mode 'none' + hosted AND Gemini hidden when available:false
+  // 3. Mode 'none' + CLI available (local) AND Mode 'none' + hosted
   //    Tested at 390, 1280, and 1920 with real pointer clicks + 409 NO_AI_CONNECTED keeping typed question + free local 200!
   for (const scenario of ['none-local', 'none-hosted']) {
     for (const [vwLabel, width, height] of [['1280', 1280, 800], ['390', 390, 844], ['1920', 1920, 960]]) {
@@ -743,9 +714,10 @@ try {
     }
   }
 
-  // 4. Gemini hidden when langchain.available: false even with a CLI active
+  // A retired preference requires a choice even with usable CLIs.
   {
-    const providersState = makeProvidersFixture({ langchainAvailable: false, langchainConfigured: false });
+    const providersState = makeProvidersFixture();
+    providersState.active = { mode: 'none', provider: null, model: null, effort: null };
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
     await ctx.addInitScript(() => {
       sessionStorage.setItem('playbook-opening-reveal', 'seen');
@@ -762,22 +734,31 @@ try {
       if (p === '/api/leagues') return json([{ id: 'lg1', name: '12-Team PPR League', manager: true, faab: 100 }]);
       if (p === '/api/assistant/providers') return json(providersState);
       if (p === '/api/assistant/status') return json(makeStatusFrom(providersState));
+      if (p === '/api/assistant') return json({ code:'NO_AI_CONNECTED' }, 409);
       return json({}, 200);
     });
     const page = await ctx.newPage();
     await page.goto(`${app.url}/#account`, { waitUntil: 'networkidle' });
     await page.locator('#assistant-model-panel .am-cli-card').first().waitFor({ timeout: 5000 });
-    assert.equal(await page.locator('#assistant-model-panel [data-am-use-langchain]').count(), 0, 'Account must hide LangChain when available:false');
+    assert.match(await page.locator('#assistant-model-panel .am-active-pill').textContent(), /Choose a provider/);
     assert.ok(!/LangChain|Gemini API backup|shared model/i.test(await page.locator('#assistant-model-panel').textContent() || ''));
     await openAssistantDrawer(page, false);
     await page.locator('#asw-provider').waitFor({ timeout: 5000 });
-    assert.equal(await page.locator('#asw-provider option[value="langchain"]').count(), 0, 'Drawer must hide LangChain option when available:false');
+    assert.equal(await page.locator('#asw-provider').inputValue(), 'none');
+    assert.match(await page.locator('#asw-provider option:checked').textContent(), /Choose a provider/);
+    assert.match(await page.locator('#assistant-limits').textContent(), /Choose a provider/);
+    await page.locator('#assistant-question').fill('Compare fantasy projections');
+    await realClick(page, page.locator('#assistant-form button'));
+    await page.locator('[data-assistant-connect-notice]').waitFor({ timeout:5000 });
+    assert.match(await page.locator('[data-assistant-connect-notice]').textContent(), /Choose a provider/);
+    assert.equal(await page.locator('#assistant-question').inputValue(), 'Compare fantasy projections');
     await ctx.close();
   }
 
   // 5. Regressions preserved: S7/S11 concurrent & rapid switching, S8 mid-question switch, failed reload + Retry, 409 PROVIDER_UNAVAILABLE
   {
-    const providersState = makeProvidersFixture({ langchainAvailable: true, langchainConfigured: true });
+    const providersState = makeProvidersFixture();
+    Object.assign(providersState.cliProviders.find(c => c.id === 'agy'), { usable:true, auth:'authenticated', hint:null });
     const unexpectedApi = [];
     let holdSelect = null;
     let releaseSelect = null;
@@ -833,8 +814,6 @@ try {
         const snapshot = structuredClone(providersState);
         if (body.mode === 'cli') {
           snapshot.active = { mode: 'cli', provider: body.provider, model: body.model ?? '', effort: body.effort || 'low' };
-        } else {
-          snapshot.active = { mode: 'langchain', provider: 'gemini', model: snapshot.langchain.model, effort: snapshot.langchain.thinking };
         }
         providersState.active = snapshot.active;
         return json(snapshot);
@@ -848,17 +827,12 @@ try {
         }
         return json({
           answer: 'Justin Jefferson projects ahead of Garrett Wilson this week.',
-          provider: 'Playbook (Gemini)',
-          model: 'gemini-3.1-flash-lite',
-          ownModel: false,
+          provider: 'Antigravity (AGY)',
+          model: 'gemini-4-neon',
+          ownModel: true,
           thinking: 'low',
           usage: { inputTokens: 90, outputTokens: 30 },
           source: { season: 2026, week: 8, archived: true },
-          tokens: {
-            share: 20,
-            fiveHour: { limit: 50000, used: 10120, remaining: 39880 },
-            week: { limit: 500000, used: 25120, remaining: 474880 },
-          },
         });
       }
       unexpectedApi.push(`${req.method()} ${p}`);
@@ -902,19 +876,19 @@ try {
       releaseSelect();
       await page.waitForFunction(() => document.querySelector('#assistant-limits')?.textContent.includes('Codex CLI') && !document.querySelector('#asw-provider')?.disabled);
 
-      // Concurrent Order 1: Drawer save #1 (cli:claude), queued Account save #2 (langchain) wins
+      // Concurrent Order 1: Drawer save #1 (cli:claude), queued Account save #2 (cli:agy) wins
       let arrivedResolve2;
       const arrived2 = new Promise((r) => { arrivedResolve2 = r; });
       selectArrived = arrivedResolve2;
       holdSelect = new Promise((r) => { releaseSelect = r; });
       await page.locator('#asw-provider').selectOption('cli:claude');
       await arrived2;
-      await page.evaluate(() => { document.querySelector('#assistant-model-panel [data-am-use-langchain]')?.click(); });
+      await page.evaluate(() => { document.querySelector('#assistant-model-panel [data-am-cli-use="agy"]')?.click(); });
       releaseSelect();
       await page.waitForFunction(() =>
-        document.querySelector('#asw-provider')?.value === 'langchain' &&
+        document.querySelector('#asw-provider')?.value === 'cli:agy' &&
         !document.querySelector('#asw-provider')?.disabled &&
-        document.querySelector('#assistant-model-panel .am-active-pill')?.textContent.includes('LangChain')
+        document.querySelector('#assistant-model-panel .am-active-pill')?.textContent.includes('Antigravity')
       , undefined, { timeout: 5000 });
 
       // Concurrent Order 2 (reverse): Account save #1 (cli:codex), queued Drawer save #2 (cli:claude) wins
@@ -932,15 +906,15 @@ try {
         document.querySelector('#assistant-model-panel .am-active-pill')?.textContent.includes('Claude Code')
       , undefined, { timeout: 5000 });
 
-      // Failure reconciliation Direction 1: Drawer succeeds (cli:codex), queued Account fails (langchain) -> Account reconciles to codex
+      // Failure reconciliation Direction 1: Drawer succeeds (cli:codex), queued Account fails (cli:agy) -> Account reconciles to codex
       let arrivedResolve3;
       const arrived3 = new Promise((r) => { arrivedResolve3 = r; });
       selectArrived = arrivedResolve3;
       holdSelect = new Promise((r) => { releaseSelect = r; });
-      failSelectPredicate = (b) => b.mode === 'langchain';
+      failSelectPredicate = (b) => b.provider === 'agy';
       await page.locator('#asw-provider').selectOption('cli:codex');
       await arrived3;
-      await page.evaluate(() => { document.querySelector('#assistant-model-panel [data-am-use-langchain]')?.click(); });
+      await page.evaluate(() => { document.querySelector('#assistant-model-panel [data-am-cli-use="agy"]')?.click(); });
       releaseSelect();
       await page.waitForFunction(() =>
         document.querySelector('#asw-provider')?.value === 'cli:codex' &&
@@ -949,27 +923,27 @@ try {
         /Temporary save failure/.test(document.querySelector('#assistant-model-panel .am-note.is-error')?.textContent || '')
       , undefined, { timeout: 5000 });
 
-      // Failure reconciliation Direction 2: Account succeeds (langchain), queued Drawer fails (cli:claude) -> Drawer reconciles to langchain
+      // Failure reconciliation Direction 2: Account succeeds (cli:agy), queued Drawer fails (cli:claude) -> Drawer reconciles to cli:agy
       let arrivedResolve4;
       const arrived4 = new Promise((r) => { arrivedResolve4 = r; });
       selectArrived = arrivedResolve4;
       holdSelect = new Promise((r) => { releaseSelect = r; });
       failSelectPredicate = (b) => b.mode === 'cli' && b.provider === 'claude';
-      await page.evaluate(() => { document.querySelector('#assistant-model-panel [data-am-use-langchain]')?.click(); });
+      await page.evaluate(() => { document.querySelector('#assistant-model-panel [data-am-cli-use="agy"]')?.click(); });
       await arrived4;
       await page.locator('#asw-provider').selectOption('cli:claude');
       releaseSelect();
       await page.waitForFunction(() =>
-        document.querySelector('#asw-provider')?.value === 'langchain' &&
+        document.querySelector('#asw-provider')?.value === 'cli:agy' &&
         !document.querySelector('#asw-provider')?.disabled &&
-        document.querySelector('#assistant-model-panel .am-active-pill')?.textContent.includes('LangChain') &&
+        document.querySelector('#assistant-model-panel .am-active-pill')?.textContent.includes('Antigravity') &&
         /Temporary save failure/.test(document.querySelector('#assistant-switcher .asw-feedback.is-error')?.textContent || '')
       , undefined, { timeout: 5000 });
     }
 
-    // (c) S8: mid-question provider switch does not misattribute reply or overwrite newly switched CLI limits
+    // (c) S8: mid-question provider switch does not misattribute reply or overwrite the new provider
     {
-      assert.equal(await page.locator('#asw-provider').inputValue(), 'langchain');
+      assert.equal(await page.locator('#asw-provider').inputValue(), 'cli:agy');
       let qArrivedResolve;
       const qArrived = new Promise((r) => { qArrivedResolve = r; });
       assistantArrived = qArrivedResolve;
@@ -985,26 +959,26 @@ try {
       releaseAssistant();
       await page.locator('#messages .assistant-meta').first().waitFor({ timeout: 5000 });
       const metaText = await page.locator('#messages .assistant-meta').last().textContent();
-      assert.match(metaText || '', /LangChain backup · gemini-3\.1-flash-lite · 120 tokens/);
-      assert.ok(!(metaText || '').includes('local CLI'));
+      assert.match(metaText || '', /Antigravity .*gemini-4-neon · low effort · local CLI · 120 tokens/);
+      assert.doesNotMatch(metaText || '', /Claude Code/);
       assert.match(await page.locator('#assistant-limits').textContent() || '', /Claude Code/);
     }
 
     // (d) B-001: stale 409 PROVIDER_UNAVAILABLE reverts select, re-fetches, and syncs Drawer + Account
     {
       failSelectPredicate = (b) => {
-        if (b.mode !== 'langchain') return false;
-        providersState.langchain.configured = false;
+        if (b.provider !== 'codex') return false;
+        Object.assign(providersState.cliProviders.find(c => c.id === 'codex'), { usable:false, auth:'unauthenticated', hint:'Sign in: codex login' });
         return {
           status: 409,
-          body: { error: 'LangChain backup is not configured on this server.', code: 'PROVIDER_UNAVAILABLE' },
+          body: { error: 'Sign in: codex login', code: 'PROVIDER_UNAVAILABLE' },
         };
       };
-      await page.locator('#asw-provider').selectOption('langchain');
+      await page.locator('#asw-provider').selectOption('cli:codex');
       await page.locator('#assistant-switcher .asw-feedback.is-error[role="alert"]').waitFor({ timeout: 5000 });
       assert.equal(await page.locator('#asw-provider').inputValue(), 'cli:claude');
-      assert.equal(await page.locator('#asw-provider option[value="langchain"]').evaluate((o) => o.disabled), true);
-      assert.equal(await page.locator('#assistant-model-panel [data-am-use-langchain]').isDisabled(), true);
+      assert.equal(await page.locator('#asw-provider option[value="cli:codex"]').evaluate((o) => o.disabled), true);
+      assert.equal(await page.locator('#assistant-model-panel [data-am-cli-use="codex"]').isDisabled(), true);
     }
 
     assert.deepEqual(unexpectedApi, [], `Regression suite unexpected API calls: ${unexpectedApi.join(', ')}`);
@@ -1015,7 +989,7 @@ try {
   assert.deepEqual(removedRouteHits, [], `Must never request removed BYOM/OpenRouter routes, got: ${removedRouteHits.join(', ')}`);
 
   console.log(
-    `PASS assistant switcher browser check: signed-out 0x401; CLI active (390/1280/1920 dark/light); mode none local & hosted (390/1280/1920 real pointer clicks); 409 NO_AI_CONNECTED keeps question & input usable for free local 200; Gemini hidden when available:false; 0 removed-route calls; S7/S8/Retry/B-001 regressions verified${shotsDir ? `; shots saved to ${shotsDir}` : ''}`,
+    `PASS assistant switcher browser check: signed-out 0x401; CLI active (390/1280/1920 dark/light); mode none local & hosted (390/1280/1920 real pointer clicks); 409 NO_AI_CONNECTED keeps question & input usable for free local 200; provider choice verified; 0 removed-route calls; S7/S8/Retry/B-001 regressions verified${shotsDir ? `; shots saved to ${shotsDir}` : ''}`,
   );
 } finally {
   await browser.close();

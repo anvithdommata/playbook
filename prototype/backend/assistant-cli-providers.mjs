@@ -194,12 +194,12 @@ export function runCli(cli, args, timeoutMs = 10000, env) {
   return execute(cli, args, timeoutMs, { env });
 }
 
-function cliEnv(provider, env = process.env) {
+// Probes and calls use the signed-in plan, including on a same-computer server.
+function cliEnv(env = process.env) {
   const copy = { ...env };
-  if (provider === 'claude') {
-    for (const key of Object.keys(copy))
-      if (/^ANTHROPIC_(API_KEY|AUTH_TOKEN)$/i.test(key)) delete copy[key];
-  }
+  for (const key of Object.keys(copy))
+    if (/^(OPENAI_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY|CODEX_API_KEY)$/i.test(key))
+      delete copy[key];
   return copy;
 }
 
@@ -211,7 +211,7 @@ async function probe(entry, deps) {
     const cli = (deps.resolve || resolveCli)(entry.cli, deps);
     if (!cli) return info;
     Object.assign(info, { installed: true, auth: 'unauthenticated', hint: 'Sign in: ' + loginHint });
-    const run = args => (deps.run || runCli)(cli, args, 10000, cliEnv(id, deps.env));
+    const run = args => (deps.run || runCli)(cli, args, 10000, cliEnv(deps.env));
     const version = await run(['--version']);
     info.version = clean(version.stdout || version.stderr || '').match(/\bv?\d+(?:\.\d+)+(?:-[\w.-]+)?/)?.[0] || null;
     const status = await run(id === 'claude' ? ['auth', 'status'] : id === 'codex' ? ['login', 'status'] : ['models']);
@@ -340,7 +340,7 @@ export async function callCliProvider(selection, { system, user, signal, timeout
     const args = await argumentsFor(selection, system, timeoutMs, dir);
     const input = entry.id === 'agy' ? 'System instructions:\n' + system + '\n\n' + user : user;
     const output = await execute(cli, args, timeoutMs, {
-      cwd: dir, signal, env: cliEnv(entry.id, deps.env), spawn: deps.spawn,
+      cwd: dir, signal, env: cliEnv(deps.env), spawn: deps.spawn,
     }, input);
     return parseOutput(entry, output);
   } catch (error) {

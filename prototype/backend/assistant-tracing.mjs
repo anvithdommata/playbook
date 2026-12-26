@@ -1,3 +1,4 @@
+import {log} from './log.mjs';
 import {Client} from 'langsmith';
 import {RunTree} from 'langsmith/run_trees';
 
@@ -14,6 +15,6 @@ export async function startAssistantTrace(config,details,{client}={}){
    const outputs={status:result.status,statusCode:result.statusCode??null,inputTokens:result.inputTokens??null,outputTokens:result.outputTokens??null,answerChars:result.answerChars??0};
    const error=result.status==='error'?`Assistant error (${result.statusCode||502})`:undefined;
    await run.end(outputs,error);await client.updateRun(run.id,{outputs,error,end_time:new Date().toISOString()});
-  }catch{console.warn('LangSmith trace completion unavailable');}}};
- }catch{console.warn('LangSmith tracing unavailable; assistant continues');return null;}
+  }catch{log('warn','assistant.trace_unfinished');}}};
+ }catch{log('warn','assistant.trace_unavailable');return null;}
 }
