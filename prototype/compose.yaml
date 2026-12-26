@@ -91,6 +91,11 @@ services:
     cpus: 1
     mem_limit: 256m
     stop_grace_period: 30s
+  probe:
+    profiles: [monitoring]
+    image: prom/blackbox-exporter:v0.27.0
+    cpus: 0.25
+    mem_limit: 64m
   prometheus:
     profiles: [monitoring]
     image: prom/prometheus:v3.5.0
