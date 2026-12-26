@@ -1,5 +1,7 @@
 import { createLiveDrafts } from './live-drafts.mjs';
 import { createRateLimit } from './rate-limit.mjs';
+import { metrics } from './metrics.mjs';
+import { observeRequest } from './http-metrics.mjs';
 import { dataPath } from './data-path.mjs';
 import { readLiveStatus } from './live-status.mjs';
 import { readModelReadiness, selectArtifact, fallbackContext } from './model-readiness.mjs';
@@ -42,6 +44,8 @@ const statusCodes = {
 const methods = new Map();
 for (const route of [
   'health',
+  'live',
+  'ready',
   'auth/me',
   'auth/mfa/status',
   'trending',
@@ -162,6 +166,8 @@ export async function createApi(
   db,
   {
     redis,
+    role = 'all',
+    draining = () => false,
     bucketCap = 50000,
     maxInFlight = Number(process.env.MAX_IN_FLIGHT || 128),
     origin = 'http://127.0.0.1:4173',
@@ -836,6 +842,9 @@ export async function createApi(
 
   const api = async function (req, res, url) {
     const acceptEncoding = req.headers['accept-encoding'];
+    const start = performance.now();
+    metrics.httpInFlight.inc();
+    let pattern = 'other', statusCode = 500;
     const canGzip =
       typeof acceptEncoding === 'string' &&
       /gzip/i.test(acceptEncoding) &&
@@ -846,6 +855,7 @@ export async function createApi(
     const writePayload = (code, payload, precompressed) => {
       if (sent || res.destroyed || res.writableEnded) return;
       sent = true;
+      statusCode = code;
       const headers = { 'Content-Type': 'application/json', 'Cache-Control': (code === 200 && send.cacheControl) || 'no-store' };
       if (code === 413) {
         headers.Connection = 'close';
@@ -930,21 +940,28 @@ export async function createApi(
         method = req.method;
       const preview = isDevPreview();
       const allow = allowedMethods(route, preview);
+      if (allow) pattern = route;
+      if (role === 'worker' && !['/api/health', '/api/live', '/api/ready'].includes(route))
+        fail(404, 'Endpoint not found');
       if (!allow && (preview || route.startsWith('/api/leagues/'))) fail(404, 'Endpoint not found');
       if (allow && allow !== method && (!allow.includes(',') || !allow.split(', ').includes(method)))
         fail(405, 'Method not allowed');
-      if (route === '/api/health') {
+      if (route === '/api/live') return send(200, { ok: true });
+      if (route === '/api/health' || route === '/api/ready') {
         const worker = {
           lastTickAt,
-          ok: workerState === 'healthy' && lastTickAt !== null && Date.now() - lastTickAt <= 30000,
+          ok: role === 'web' || (workerState === 'healthy' && lastTickAt !== null && Date.now() - lastTickAt <= 30000),
         };
         let ok = false;
         try {
-          ok = !!(await one('SELECT 1 AS ok')).ok && worker.ok;
+          ok = !draining() && !!(await one('SELECT 1 AS ok')).ok && !draining();
         } catch {}
+        if (route === '/api/ready') return send(ok ? 200 : 503, { ok });
+        ok &&= worker.ok;
         return send(ok ? 200 : 503, { ok, storage: db.embedded ? 'postgres-embedded' : 'postgres', worker });
       }
       if (inFlight >= maxInFlight) {
+        metrics.httpShed.inc();
         res.setHeader?.('Retry-After', '1');
         return send(503, { error: 'The service is busy. Try again shortly.', code: 'UNAVAILABLE' });
       }
@@ -1043,12 +1060,14 @@ export async function createApi(
     } finally {
       if (pendingSend) await pendingSend;
       if (counted) inFlight--;
+      observeRequest(req.method, pattern, statusCode, start);
     }
   };
   let lastTickAt = null,
     workerState = 'starting',
     ticking = null;
-  async function runTick() {
+  api.engine = engine;
+  async function runTick(jobs) {
     const now = Date.now();
     try {
       if (now >= nextPurge) {
@@ -1056,7 +1075,7 @@ export async function createApi(
         nextPurge = now + 60000;
       }
       await index.refresh();
-      await engine.tick();
+      await (jobs || engine).tick();
       workerState = 'healthy';
     } catch (error) {
       workerState = 'degraded';
@@ -1068,8 +1087,8 @@ export async function createApi(
   /** Fetches finished NFL stats and the newest model forecast. Kept apart from league work: it waits on other sites. */
   api.refreshNfl = () => nfl.refresh();
   /** Runs due league work. A call made while one is running waits for that one. */
-  api.tick = () =>
-    (ticking ??= runTick().finally(() => {
+  api.tick = (jobs) =>
+    (ticking ??= runTick(jobs).finally(() => {
       ticking = null;
     }));
   api.attachDrafts = live.attach;

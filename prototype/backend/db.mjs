@@ -54,9 +54,14 @@ async function connectServer(connectionString, max) {
   });
   return {
     ...wrap(pool),
+    poolStats: () => ({ max: pool.options.max, active: pool.totalCount - pool.idleCount, idle: pool.idleCount, waiting: pool.waitingCount }),
     async begin(work) {
       const client = await pool.connect();
       let broken;
+      // pg removes the pool error listener during checkout. A terminated socket can also
+      // emit an error between statements, outside the query promise.
+      const disconnected = error => { broken = error; };
+      client.on('error', disconnected);
       try {
         await client.query('BEGIN');
         const result = await work(wrap(client));
@@ -66,6 +71,7 @@ async function connectServer(connectionString, max) {
         await client.query('ROLLBACK').catch((failure) => (broken = failure));
         throw error;
       } finally {
+        client.off('error', disconnected);
         client.release(broken);
       }
     },
@@ -148,6 +154,7 @@ export async function openDatabase(
   };
   const db = {
     embedded: !server,
+    poolStats: driver.poolStats,
     isOpen: true,
     one: async (sql, ...args) => (await query(sql, args)).rows[0],
     all: async (sql, ...args) => (await query(sql, args)).rows,

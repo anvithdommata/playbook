@@ -20,6 +20,8 @@
     "import:sqlite": "node scripts/import-sqlite.mjs",
     "check:postgres": "node postgres.test.mjs",
     "check:shared": "node shared.test.mjs",
+    "check:jobs": "node league-jobs.test.mjs",
+    "check:crash": "node scripts/crash-test.mjs",
     "check:redis": "node redis.test.mjs"
   },
   "dependencies": {
