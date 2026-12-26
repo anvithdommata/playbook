@@ -4,3 +4,7 @@ infra/**/*.conf text eol=lf
 infra/**/*.yaml text eol=lf
 infra/**/*.sh text eol=lf
 infra/**/*.tf* text eol=lf
+
+infra/**/*.yml text eol=lf
+infra/**/*.json text eol=lf
+.dockerignore text eol=lf
