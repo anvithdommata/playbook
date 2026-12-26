@@ -36,7 +36,7 @@ spec:
       containers:
         - name: worker
           image: playbook:infra
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           envFrom:
             - secretRef: {name: connections}
             - configMapRef: {name: runtime}

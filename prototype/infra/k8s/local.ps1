@@ -18,10 +18,11 @@ if ($Action -eq 'stop') {
     Invoke-PlaybookKubectl scale deployment/web deployment/worker deployment/proxy --replicas=0
     Invoke-PlaybookKubectl wait --for=delete pod -l 'app in (web,worker,proxy)' --timeout=90s
     Invoke-PlaybookKubectl scale statefulset/db statefulset/redis --replicas=0
-    exit
+    Invoke-PlaybookKubectl wait --for=delete pod -l 'app in (db,redis)' --timeout=90s
+    return
 }
 
-docker build -t playbook:infra .
+docker build --provenance=false -t playbook:infra .
 if ($LASTEXITCODE) { throw 'Build failed' }
 if (!(Invoke-PlaybookKubectl get apiservice v1beta1.metrics.k8s.io --ignore-not-found -o name)) {
     # Docker Desktop uses a self-signed kubelet certificate.
@@ -35,7 +36,14 @@ if (!(Invoke-PlaybookKubectl get apiservice v1beta1.metrics.k8s.io --ignore-not-
     if ($LASTEXITCODE) { throw 'metrics-server setup failed' }
 }
 
+$digest = docker image inspect playbook:infra --format '{{.Id}}'
+if ($LASTEXITCODE -or $digest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Missing image digest' }
+# Docker Desktop can reuse a stale mutable tag even with Always.
+$localImage = 'playbook:infra-' + $digest.Substring(7, 16)
+docker tag playbook:infra $localImage
+if ($LASTEXITCODE) { throw 'Local image tag failed' }
 $yaml = (Invoke-PlaybookKubectl kustomize infra/k8s/local) -join "`n"
+$yaml = $yaml.Replace('image: playbook:infra', "image: $localImage")
 if ($LegacyHealth) { $yaml = $yaml -replace '/api/(live|ready)', '/api/health' }
 $docs = $yaml -split '(?m)^---\s*$'
 function Apply-PlaybookKinds([string]$Kinds) {

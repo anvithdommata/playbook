@@ -21,7 +21,7 @@ Use `-Web 4` at start or `docker compose --env-file .env.scale -p playbook-scale
 .\infra\k8s\local.ps1 stop
 ```
 
-The script targets docker-desktop and playbook explicitly. It installs the pinned metrics-server release if the API is missing. The local-only kubelet TLS exception is for Docker Desktop self-signed certificates. Stop removes the autoscaler and migration Job and scales Deployments and StatefulSets to zero. Secrets, PVCs, and cluster-wide metrics-server survive. Keep the postgres Secret with its disk.
+The script targets docker-desktop and playbook explicitly. It also tags the local build with a digest suffix so Docker Desktop refreshes pods when the contents change. It installs the pinned metrics-server release if the API is missing. The local-only kubelet TLS exception is for Docker Desktop self-signed certificates. Stop removes the autoscaler and migration Job and scales Deployments and StatefulSets to zero. Secrets, PVCs, and cluster-wide metrics-server survive. Keep the postgres Secret with its disk.
 
 For the rolling restart, replacement pod and CPU checks, start with `-NoForward` and run `node infra/k8s/smoke.mjs`. This restarts the web Deployment and deletes one web pod. The script owns a temporary loopback port-forward.
 
