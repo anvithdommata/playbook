@@ -49,6 +49,4 @@ login` and approve the browser request. Never paste tokens into chat or run an
 unfiltered `auth token` command in agent-visible output.
 
 `npm run check:assistant` includes metadata-redaction/failure-isolation tests
-using a fake client with no external requests. `node
-scripts/check-assistant-live.mjs --live` separately makes one real Gemini request
-through a disposable authenticated API instance and can incur provider charges.
+using a fake client with no external requests.

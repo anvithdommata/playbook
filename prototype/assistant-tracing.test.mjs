@@ -5,7 +5,7 @@ import {openDatabase} from './backend/db.mjs';
 const requests=[];
 const client={createRun:async run=>{requests.push(structuredClone(run));},updateRun:async(id,run)=>{requests.push(structuredClone(run));}};
 assert.equal(await startAssistantTrace({tracingEnabled:false},{},{client}),null);
-const trace=await startAssistantTrace({tracingEnabled:true,model:'gemini-3.8-flash',thinking:'low'}, {task:'compare',promptVersion:'test-v1',questionChars:20,evidenceChars:50,hasLeague:true,tools:['get_player_projections'],question:'private question',evidence:'private roster',apiKey:'private-key',email:'private@example.test'},{client});
+const trace=await startAssistantTrace({tracingEnabled:true,model:'gpt-6.3-astra',thinking:'low'}, {task:'compare',promptVersion:'test-v1',questionChars:20,evidenceChars:50,hasLeague:true,tools:['get_player_projections'],question:'private question',evidence:'private roster',apiKey:'private-key',email:'private@example.test'},{client});
 assert.ok(trace?.id);await trace.finish({status:'error',statusCode:503,error:'private raw error',answer:'private answer'});
 assert.ok(requests.length>=2);const serialized=JSON.stringify(requests);
 for(const value of ['private question','private roster','private-key','private@example.test','private raw error','private answer'])assert.ok(!serialized.includes(value));
@@ -15,7 +15,7 @@ requests.length=0;
 const db=await openDatabase(':memory:');
 try {
  const assistant=createAssistant(db,{
-  getConfig:async()=>({tracingEnabled:true,model:'gemini',thinking:'low',key:'private-key'}),
+  getConfig:async()=>({tracingEnabled:true}),
   readSnapshot:async()=>({season:2026,week:2,players:[],note:'private evidence'}),
   startTrace:(config,details)=>startAssistantTrace(config,details,{client}),
   cliProviders:{
@@ -30,7 +30,7 @@ try {
  const user={id:'private user'};
  await assistant.selectProvider(user,{mode:'cli',provider:'codex',model:'gpt-6.3-astra',effort:'medium'});
  assert.equal((await assistant.answer(user,{question:'Explain Playbook projections, private question'})).answer,'private answer');
- for (const [mode,provider,status] of [['langchain','gemini',429],['cli','codex',504]]) {
+ for (const [mode,provider,status] of [['cli','codex',429],['cli','codex',504]]) {
   let system;
   const fail=async request=>{
    assert.match(request.user ?? request.question,/private question/);
@@ -40,10 +40,9 @@ try {
    throw Object.assign(new Error('private raw failure with private answer'),{status,safe:true});
   };
   const failing=createAssistant(db,{
-   getConfig:async()=>({tracingEnabled:true,model:'gemini',thinking:'low',key:'private key'}),
+   getConfig:async()=>({tracingEnabled:true}),
    readSnapshot:async()=>({season:2026,week:2,players:[],note:'private evidence'}),
    startTrace:(config,details)=>startAssistantTrace(config,details,{client}),
-   invoke:fail,
    cliProviders:{enabled:true,checkAll:async()=>[{id:'codex',label:'Codex CLI',usable:true}],
     call:async (_,request)=>await fail(request)},
   });

@@ -1,5 +1,4 @@
 // Account → "Your AI model": local CLI providers (Claude Code, Codex CLI, Antigravity)
-// and optional dev-only LangChain Gemini backup when available on the server.
 import {machine} from './state-machine.js';
 import {afterRender,contentChanged} from './render-hooks.js';
 import {apiRequest,currentUser,errorCode} from './api-client.js';
@@ -35,7 +34,7 @@ function computers(devices,busy){
    <code>node helper/playbook-helper.mjs ${esc(location.origin)}</code>
    <p>Enter <strong>${esc(pairing.code)}</strong> when prompted. This code expires at ${esc(new Date(pairing.expires).toLocaleTimeString())}. Keep it private.</p>
   </div>`:''}
-  ${devices.map(d=>`<div class="am-backup-row">
+  ${devices.map(d=>`<div class="am-device-row">
    <div><strong>Computer ${esc(d.id.slice(0,6))}</strong><p class="am-cli-detail">${d.connected?'Connected':'Disconnected'} &middot; Paired ${esc(new Date(d.created).toLocaleString())}</p></div>
    <button type="button" class="button small" data-am-remove="${esc(d.id)}" aria-label="Remove computer ${esc(d.id.slice(0,6))}" ${disabled}>Remove</button>
   </div>`).join('')}
@@ -43,12 +42,6 @@ function computers(devices,busy){
  </section>`;
 }
 
-const n=v=>Number(v||0).toLocaleString();
-function meter(label,w){
- if(!w||w.used===undefined)return '';
- const pct=w.limit?Math.min(100,Math.round(w.used/w.limit*100)):0;
- return `<div class="am-meter"><div class="am-meter-top"><span>${esc(label)}</span><span>${n(w.remaining)} of ${n(w.limit)} left</span></div><div class="am-bar" role="progressbar" aria-label="${esc(label)} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div></div>`;
-}
 
 function syncDrafts(data){
  if(!data||!Array.isArray(data.cliProviders))return;
@@ -66,8 +59,6 @@ function syncDrafts(data){
 
 function activeBadge(data){
  const active=data?.active||{};
- const lc=data?.langchain||{};
- const lcAvailable=lc.available!==false;
  if(active.mode==='cli'){
   const cli=(data.cliProviders||[]).find(p=>p.id===active.provider);
   const meta=cli?cliStatusMeta(cli):{dot:'is-mut'};
@@ -77,10 +68,8 @@ function activeBadge(data){
   const eff=active.effort?` · ${effortLabel(active.effort)} effort`:'';
   return `<span class="am-active-pill"><span class="am-dot ${meta.dot}" aria-hidden="true"></span><span>Active: ${esc(cli?.label||active.provider||'Local CLI')} · ${esc(modelName)}${esc(eff)}</span></span>`;
  }
- if(active.mode==='langchain'&&lcAvailable){
-  return `<span class="am-active-pill"><span class="am-dot ${lc.configured?'is-ready':'is-mut'}" aria-hidden="true"></span><span>Active: LangChain backup${lc.model?` · ${esc(lc.model)}`:''}</span></span>`;
- }
- return '<span class="am-active-pill"><span class="am-dot is-mut" aria-hidden="true"></span><span>No AI connected</span></span>';
+ const label=data?.cliProviders?.some(c=>c.usable)?'Choose a provider':'No AI connected';
+ return `<span class="am-active-pill"><span class="am-dot is-mut" aria-hidden="true"></span><span>${label}</span></span>`;
 }
 
 export function renderAccountModelPanel({phase='idle',data=null,status=null,drafts=cliDrafts,note='',noteTone='',retryReload=false}={}){
@@ -98,9 +87,7 @@ export function renderAccountModelPanel({phase='idle',data=null,status=null,draf
  const refreshing=phase==='refreshing';
  const active=data.active||{mode:'none'};
  const cliList=data.localCliEnabled&&Array.isArray(data.cliProviders)?data.cliProviders:[];
- const lc=data.langchain||{available:false,configured:false,model:'gemini-3.1-flash-lite',thinking:'low'};
- const lcAvailable=lc.available!==false;
- const mode=active.mode==='cli'?'cli':(active.mode==='langchain'&&lcAvailable)?'langchain':'none';
+ const mode=active.mode==='cli'?'cli':'none';
 
  const feedback=refreshing?'<p class="am-note" role="status"><span class="pb-shimmer-text">Re-checking local CLIs…</span></p>'
   :phase==='saving'?'<p class="am-note" role="status"><span class="pb-shimmer-text">Saving model preference…</span></p>'
@@ -161,36 +148,14 @@ export function renderAccountModelPanel({phase='idle',data=null,status=null,draf
   }).join('');
   cliSection=`<section class="am-section" aria-label="Local CLI providers">
    <div class="am-section-head">
-    <div><h3>Local CLI providers</h3><p class="am-lede">Use the Claude, Codex or Antigravity plan signed in on this computer. Playbook token limits don’t apply.</p></div>
+    <div><h3>Local CLI providers</h3><p class="am-lede">Use the Claude, Codex or Antigravity plan signed in on this computer.</p></div>
     ${connectSection?'':`<button type="button" class="button small" data-am-refresh ${busy?'disabled':''}>${refreshing?'Checking…':'Re-check CLIs'}</button>`}
    </div>
    <div class="am-cli-list">${cards||'<p class="source-note">No local CLI providers reported by this server.</p>'}</div>
   </section>`;
  }
 
- let lcSection='';
- if(lcAvailable){
-  const lcActive=mode==='langchain';
-  const lcUsable=Boolean(lc.configured);
-  const allowance=lcActive&&status?.tokens?`<div class="am-allowance"><p>Playbook’s shared model gives each person 1/${esc(status.tokens.share)} of the owner’s budget.</p>${meter('This 5 hours',status.tokens.fiveHour)}${meter('This week',status.tokens.week)}</div>`:'';
-  lcSection=`<section class="am-section" aria-label="LangChain Gemini API backup">
-   <div class="am-section-head"><div><h3>LangChain (Gemini API backup)</h3></div></div>
-   <div class="am-backup-row${lcActive?' is-active':''}${!lcUsable?' is-unusable':''}">
-    <div>
-     <div class="am-cli-title">
-      <strong>${esc(lc.model||'gemini-3.1-flash-lite')}</strong>
-      <span class="am-status-badge"><span class="am-dot ${lcUsable?'is-ready':'is-mut'}" aria-hidden="true"></span><span>${lcUsable?'Configured':'Not configured'}</span></span>
-     </div>
-     <p class="am-cli-detail">Server-hosted Gemini API backup · thinking: ${esc(lc.thinking||'low')}</p>
-     ${lcUsable?'':'<p class="am-cli-hint" role="note"><span class="am-dot is-mut" aria-hidden="true"></span><span>Not configured on this server</span></p>'}
-    </div>
-    <button type="button" class="button small${lcActive?' primary':''}" data-am-use-langchain aria-pressed="${lcActive?'true':'false'}" ${busy||lcActive||!lcUsable?'disabled':''}>${lcActive?'Active':'Use LangChain backup'}</button>
-   </div>
-   ${allowance}
-  </section>`;
- }
-
- return `${headBase}${activeBadge(data)}</div>${feedback}${computers(data.devices,busy)}${connectSection}${cliSection}${lcSection}`;
+ return `${headBase}${activeBadge(data)}</div>${feedback}${computers(data.devices,busy)}${connectSection}${cliSection}`;
 }
 
 function paint(){
@@ -275,15 +240,7 @@ async function act(fn,okMessage,{transition='save',reFetch=false}={}){
      if(activeMutationSeq===mySeq){activeMutationSeq=0;panel.send('ok')}
      return;
     }
-    let nextStatus=statusFromProviders(result,statusData);
-    if(nextStatus?.mode==='langchain'&&!nextStatus.tokens){
-     const freshSt=await apiRequest('/assistant/status').catch(()=>null);
-     if(startAuth!==providerAuthEpoch()){
-      if(activeMutationSeq===mySeq)activeMutationSeq=0;
-      return;
-     }
-     if(freshSt)nextStatus=statusFromProviders(result,freshSt);
-    }
+    const nextStatus=statusFromProviders(result,statusData);
     appliedSeq=mySeq;
     pendingSync=null;
     providersData=result;
@@ -384,12 +341,6 @@ if(typeof document!=='undefined'&&document.addEventListener){
   }
   if(t.closest('[data-am-refresh]')){
    act(()=>apiRequest('/assistant/providers/refresh',{}),'CLI provider status refreshed.',{transition:'refresh'});
-   return;
-  }
-  if(t.closest('[data-am-use-langchain]')){
-   const reason=unavailableProviderReason(providersData,{mode:'langchain'});
-   if(reason){message=reason;tone='is-error';paint();return}
-   act(()=>apiRequest('/assistant/providers/select',{mode:'langchain'}),'Switched assistant to LangChain (Gemini API backup).');
    return;
   }
   if(t.closest('[data-am-reload]')){load();return}

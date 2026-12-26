@@ -42,8 +42,7 @@ async function listen() {
   const redis = createRedis(url || '');
   const api = await createApi(db, { origin, redis, devPreviewAuth:true, assistantOptions: {
     readResearch: null, readSnapshot: async () => ({ week: 2, season: 2026, players: [] }),
-    getConfig: async () => ({ key: 'disabled', model: 'gemini', thinking: 'low' }),
-    invoke: () => assert.fail('Owner provider called'),
+    getConfig: async () => ({}),
   } });
   const server = http.createServer((req,res) => api(req,res,new URL(req.url,origin)));
   servers.push({ server, stop: api.attachDrafts(server), redis });
@@ -104,7 +103,6 @@ try {
   await online();
   await invalid({code:fresh});
   const info = await providers();
-  assert.equal(info.langchain.available,false);
   assert.deepEqual(info.cliProviders.map(p=>p.id),['agy']);
   assert.equal(info.cliProviders[0].version,'1.2.3');
   const id = info.devices[0].id;

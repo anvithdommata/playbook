@@ -75,7 +75,7 @@ The existing offer/accept/reject/cancel lifecycle remains immediate, with 48-hou
 
 Member-only text chat retains its 15-second visible-page polling. Authors/managers can remove messages. Members can report messages or hide another member's messages, and later unhide them. Managers can resolve reports and use the existing remove control. New-message notifications honor the recipient's hide preference.
 
-In-app notifications cover draft picks, waiver results, trade activity, scoring updates, reports, corrections and rollover. Users can disable new notifications or mark them read; notification links select the correct account league. Private draft queues, watchlists, tiers and notes are account-scoped. Workspace printing uses the browser print dialog. No messaging content or notes are added to Gemini context.
+In-app notifications cover draft picks, waiver results, trade activity, scoring updates, reports, corrections and rollover. Users can disable new notifications or mark them read; notification links select the correct account league. Private draft queues, watchlists, tiers and notes are account-scoped. Workspace printing uses the browser print dialog. No messaging content or notes are added to assistant context.
 
 Direct messages, attachments, typing/read receipts, retention policy automation, email/SMS/mobile push and delivery retries remain unbuilt. Notifications are in-app records, not a claim that external delivery works.
 

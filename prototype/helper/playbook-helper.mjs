@@ -54,9 +54,6 @@ async function saveToken(file, token) {
 export function connect(url, credentials, { save = async () => {}, env = process.env, log = console.log } = {}) {
   const ws = new WebSocket(url, { maxPayload: 256 * 1024, handshakeTimeout: 10000, perMessageDeflate: false });
   const deps = { env: { ...env, PLAYBOOK_LOCAL_CLI_PROVIDERS: 'true' } };
-  for (const key of Object.keys(deps.env))
-    if (/^(OPENAI_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY|CODEX_API_KEY)$/i.test(key))
-      delete deps.env[key];
   const send = data => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data)); };
   let active, providers, checking = false;
   async function health() {

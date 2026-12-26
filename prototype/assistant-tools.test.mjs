@@ -30,8 +30,15 @@ await assert.rejects(async ()=>await assistantTools(db,user,{...payload,week:19}
 const card=comparisonCard(snapshot,{source:'sleeper',playerIds:['allen','darnold']},'Compare NFL players');assert.equal(card.metrics[1].value,'Unavailable');
 assert.ok(!decisionCard({...card,title:'<script>alert(1)</script>'}).includes('<script>'));
 assert.throws(()=>comparisonCard(snapshot,{playerIds:['allen','allen']},'Compare'),e=>e.status===400);
-let evidence;const assistant=createAssistant(db,{getConfig:async()=>({key:'test',model:'gemini-3.8-flash',thinking:'low',maxOutputTokens:700}),readSnapshot:async()=>snapshot,invoke:async input=>{evidence=JSON.parse(input.evidence);return {text:'Six saved starting slots are empty. No live injury data is connected.'};}});
-const result=await assistant.answer(user,{...payload,question:'Review my fantasy lineup'});assert.equal(result.mode,'gemini');assert.ok(result.decision);assert.deepEqual(result.toolsUsed,['get_league_context','compare_eligible_lineups']);assert.equal(evidence.league.roster.length,3);assert.ok(!JSON.stringify(evidence).includes('never-send'));
+let evidence;
+const assistant=createAssistant(db,{getConfig:async()=>({}),readSnapshot:async()=>snapshot,cliProviders:{
+ enabled:true,checkAll:async()=>[{id:'codex',label:'Codex CLI',usable:true}],
+ call:async(_,request)=>{
+  evidence=JSON.parse(request.user.split('\n\nQuestion:')[0].slice('Evidence JSON:\n'.length));
+  return {text:'Six saved starting slots are empty. No live injury data is connected.'};
+ },
+}});
+const result=await assistant.answer(user,{...payload,question:'Review my fantasy lineup'});assert.equal(result.mode,'own_model');assert.ok(result.decision);assert.deepEqual(result.toolsUsed,['get_league_context','compare_eligible_lineups']);assert.equal(evidence.league.roster.length,3);assert.ok(!JSON.stringify(evidence).includes('never-send'));
 assert.equal((await db.one('SELECT player FROM lineups WHERE league=?', 'native')).player,'allen');
 assert.equal((await db.one('SELECT COUNT(*) n FROM ownership')).n,4);
 console.log('PASS: real LangChain read-only tools, member isolation, private-data exclusion, eligible arithmetic, week/year gates, missing projections, decision escaping, assistant integration and no roster writes. No provider requests.');

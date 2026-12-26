@@ -2,7 +2,6 @@ import {createRedis} from './backend/redis.mjs';
 import {startMetrics} from './backend/metrics.mjs';
 import {monitorConnections} from './backend/http-metrics.mjs';
 import {startLeagueJobs} from './backend/league-jobs.mjs';
-import {startHeartbeatTransport} from './backend/live-status.mjs';
 import {emailDeliveryFromEnv} from './backend/email-delivery.mjs';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -42,7 +41,6 @@ let refreshing=null;
 const refreshNfl=()=>{if(serverState==='running')refreshing??=api.refreshNfl().catch(e=>console.error('NFL data refresh:',e.message)).finally(()=>{refreshing=null});};
 const nflWorker=!jobs||process.env.AUTO_STATS==='false'?null:setInterval(refreshNfl,60000).unref();
 if(nflWorker)refreshNfl();
-const stopHeartbeat=role==='worker'?()=>{}:startHeartbeatTransport({url:process.env.FALLBACK_COORDINATOR_URL,token:process.env.FALLBACK_INGEST_TOKEN});
 const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.json':'application/json'};
 const inFlight=new Set();
 const server=http.createServer(async(req,res)=>{
@@ -69,7 +67,7 @@ function shutdown(){
  clearInterval(worker);clearInterval(nflWorker);
  clearInterval(monitor);metricsServer?.close();
  const closing=jobs?.close();
- stopHeartbeat();stopDrafts?.();
+ stopDrafts?.();
  setTimeout(()=>process.exit(1),13500).unref();
  server.close(async()=>{
   await Promise.allSettled([...inFlight,working,refreshing,closing]);

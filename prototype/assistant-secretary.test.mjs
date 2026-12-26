@@ -1,4 +1,4 @@
-// Analyst + secretary assistant: loose-English reading, per-user token budgets, confirmable
+// Analyst + secretary assistant: loose-English reading, confirmable
 // changes that the real league endpoints accept, and user-connected models. All model calls are
 // test doubles; no provider is contacted.
 import test from 'node:test';
@@ -8,7 +8,6 @@ import {createHash} from 'node:crypto';
 import {openDatabase} from './backend/db.mjs';
 import {createApi} from './backend/api.mjs';
 import {readQuestion,findPlayers} from './backend/assistant-language.mjs';
-import {createTokenBudget} from './backend/assistant-budget.mjs';
 import {parseReply} from './backend/assistant.mjs';
 
 const roster=[['allen','Josh Allen','QB'],['bijan','Bijan Robinson','RB'],['gibbs','Jahmyr Gibbs','RB'],['cook','James Cook','RB'],['jefferson','Justin Jefferson','WR'],['chase',"Ja'Marr Chase",'WR'],['wilson','Garrett Wilson','WR'],['bowers','Brock Bowers','TE'],['bigsby','Tank Bigsby','RB'],['dell','Tank Dell','WR'],['downs','Josh Downs','WR'],['reed','Jayden Reed','WR'],['mooney','Darnell Mooney','WR'],['shakir','Khalil Shakir','WR'],['jackson','Lamar Jackson','QB'],['mcbride','Trey McBride','TE']];
@@ -39,27 +38,12 @@ test('reply parsing accepts JSON, fenced JSON and plain text', () => {
  assert.equal(parseReply('{"answer":"x","actions":[1,2,3,4,5]}').actions.length,3);
 });
 
-test('each user gets 1/20 of the owner budget per 5 hours and per week; own keys are not counted', async () => {
- const db=await openDatabase(':memory:');let t=Date.parse('2026-11-10T00:00:00Z');
- const b=createTokenBudget(db,{now:()=>t}),config={ownerTokens5h:20000,ownerTokensWeek:60000,userShare:20};
- assert.deepEqual(b.caps(config),{fiveHour:1000,week:3000});
- const id=await b.reserve('u',600,config);await b.settle(id,400);
- await assert.rejects(b.reserve('u',700,config),e=>e.status===429&&/5-hour/.test(e.message));
- await b.reserve('u',5000,config,{byo:true});
- assert.equal((await b.usage('u',config)).fiveHour.used,400,'own-key usage is excluded');
- assert.equal((await b.usage('other',config)).fiveHour.used,0,'budgets are per user');
- for(let i=0;i<5;i++){t+=5*3600000+1;await b.settle(await b.reserve('u',500,config),500)}
- await assert.rejects(b.reserve('u',300,config),e=>e.status===429&&/weekly/.test(e.message));
- t+=7*86400000;assert.equal((await b.usage('u',config)).week.used,0);
- await db.close();
-});
 
 test('secretary: proposals are validated and the real league endpoints accept them', async () => {
  const db=await openDatabase(':memory:'),server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin=`http://127.0.0.1:${server.address().port}`;
  let reply={};const seen=[];
- const config={key:'test-only',model:'gemini-3.1-flash-lite',thinking:'low',maxOutputTokens:500,minuteRequestLimit:100,dailyRequestLimit:100,globalDailyRequestLimit:1000,ownerTokens5h:2000000,ownerTokensWeek:20000000,userShare:20};
- const cliProviders={enabled:true,checkAll:async()=>[{id:'codex',label:'Codex CLI',usable:true,models:[{id:'',label:'Default'}]}],clearCache:()=>{},call:async(_a,req)=>{seen.push({cli:true,req});return {text:JSON.stringify({answer:'From your CLI.',actions:[],clarify:null,offTopic:false}),usage:{input_tokens:900,output_tokens:90}}}};
- const api=await createApi(db,{origin,assistantOptions:{cliProviders,readResearch:null,getConfig:async()=>config,readSnapshot:async()=>snapshot,invoke:async input=>{seen.push(input);return {text:JSON.stringify(reply),usage:{input_tokens:300,output_tokens:60}}}}});
+ const cliProviders={enabled:true,checkAll:async()=>[{id:'codex',label:'Codex CLI',usable:true,models:[{id:'',label:'Default'}]}],clearCache:()=>{},call:async(_a,req)=>{seen.push(req);return {text:JSON.stringify(reply),usage:{input_tokens:300,output_tokens:60}}}};
+ const api=await createApi(db,{origin,assistantOptions:{cliProviders,readResearch:null,getConfig:async()=>({}),readSnapshot:async()=>snapshot}});
  server.on('request',(q,s)=>api(q,s,new URL(q.url,origin)));
  const cookie={};for(const [i,id] of ['a','b'].entries()){const token=String(i+1).repeat(64);await db.run('INSERT INTO users VALUES(?,?,?,?,?,?)', id,id+'@example.test','unused','USER',1,Date.now());await db.run('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)', createHash('sha256').update(token).digest('hex'),id,Date.now()+3600000);cookie[id]='pb_session='+token}
  const call=async(path,data,user='a')=>{const r=await fetch(origin+'/api'+path,{method:data===undefined?'GET':'POST',headers:{Cookie:cookie[user],Origin:origin,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return {status:r.status,body:await r.json()}};
@@ -105,24 +89,18 @@ test('secretary: proposals are validated and the real league endpoints accept th
   assert.equal(r.chart.type,'bars');assert.equal(r.chart.points.length,2);
   assert.equal((await call('/assistant',{question:'write me a poem about bijan'})).body.mode,'scope_refusal');
 
-  // Status shows the user's 1/20 share.
-  const s=(await call('/assistant/status')).body;assert.equal(s.tokens.fiveHour.limit,100000);assert.ok(s.tokens.fiveHour.used>0);
-
-  // Local CLI plan: used instead of the owner key and not counted against the owner budget.
   assert.equal((await call('/assistant/providers/select',{mode:'cli',provider:'codex'})).status,200);
-  const before=(await call('/assistant/status')).body.tokens.fiveHour.used;
+  reply={answer:'From your CLI.'};
   r=await ask('jefferson vs chase');assert.equal(r.ownModel,true);assert.equal(r.answer,'From your CLI.');
-  assert.match(seen.at(-1).req.system,/fantasy football assistant/);
-  assert.equal((await call('/assistant/status')).body.tokens.fiveHour.used,before);
+  assert.match(seen.at(-1).system,/fantasy football assistant/);
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));await db.close()}
 });
 
 test('cli mode keeps off-topic refusal, injection refusal, action confirmation and charts', async () => {
  const db=await openDatabase(':memory:'),server=http.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin=`http://127.0.0.1:${server.address().port}`;
  let reply={};const seen=[];
- const config={key:'test-only',model:'gemini-3.1-flash-lite',thinking:'low',maxOutputTokens:700,minuteRequestLimit:5,dailyRequestLimit:25,globalDailyRequestLimit:100};
  const cliProviders={enabled:true,checkAll:async()=>[{id:'codex',label:'Codex CLI',usable:true,models:[{id:'',label:'Default'}]}],clearCache:()=>{},call:async(_a,req)=>{seen.push(req);return {text:JSON.stringify(reply),usage:{input_tokens:50,output_tokens:20}}}};
- const api=await createApi(db,{origin,assistantOptions:{cliProviders,readResearch:null,getConfig:async()=>config,readSnapshot:async()=>snapshot}});
+ const api=await createApi(db,{origin,assistantOptions:{cliProviders,readResearch:null,getConfig:async()=>({}),readSnapshot:async()=>snapshot}});
  server.on('request',(q,s)=>api(q,s,new URL(q.url,origin)));
  const token='9'.repeat(64);await db.run('INSERT INTO users VALUES(?,?,?,?,?,?)', 'u','u@example.test','unused','USER',1,Date.now());await db.run('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)', createHash('sha256').update(token).digest('hex'),'u',Date.now()+3600000);
  const call=async(path,data)=>{const r=await fetch(origin+'/api'+path,{method:data===undefined?'GET':'POST',headers:{Cookie:'pb_session='+token,Origin:origin,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return {status:r.status,body:await r.json()}};
@@ -130,7 +108,7 @@ test('cli mode keeps off-topic refusal, injection refusal, action confirmation a
   const l=(await call('/leagues',{name:'CLI guardrails'})).body;
   for(const p of ['allen','bijan','gibbs','cook','jefferson','chase','bowers','bigsby'])await db.run('INSERT INTO ownership VALUES(?,?,?)', l.id,p,'u');
   await db.run('INSERT INTO league_weeks VALUES(?,?,?)', l.id,9,Date.now()+86400000);
-  const {SYSTEM_OWN}=await import('./backend/assistant-system.mjs');
+  const {SYSTEM}=await import('./backend/assistant-system.mjs');
   assert.equal((await call('/assistant/providers/select',{mode:'cli',provider:'codex'})).status,200);
   // Lexical off-topic and prompt-injection refusal (0 CLI calls).
   const beforeCalls=seen.length;
@@ -140,7 +118,7 @@ test('cli mode keeps off-topic refusal, injection refusal, action confirmation a
   // Model off-topic refusal.
   reply={answer:'',actions:[],clarify:null,offTopic:true};
   assert.equal((await call('/assistant',{question:'tank or josh',leagueId:l.id,week:9})).body.mode,'scope_refusal');
-  assert.equal(seen.at(-1).system,SYSTEM_OWN);
+  assert.equal(seen.at(-1).system,SYSTEM);
   // Action confirmation (validated proposal accepted by real league endpoint).
   reply={answer:'Start Gibbs.',actions:[{type:'lineup',player:'Jahmyr Gibbs',slot:'RB2'}],clarify:null,offTopic:false};
   const act=(await call('/assistant',{question:'start gibbs at rb2',leagueId:l.id,week:9})).body;
@@ -153,16 +131,6 @@ test('cli mode keeps off-topic refusal, injection refusal, action confirmation a
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));await db.close()}
 });
 
-test('the real LangChain prompt template formats the shared system prompt', async () => {
- // Regression: braces in the JSON reply example were read as template variables and every Gemini call failed.
- const {ChatPromptTemplate}=await import('@langchain/core/prompts');
- const {SYSTEM}=await import('./backend/assistant-system.mjs');
- const src=await import('node:fs').then(fs=>fs.readFileSync(new URL('./backend/assistant.mjs',import.meta.url),'utf8'));
- assert.match(src,/SYSTEM\.replaceAll\('\{','\{\{'\)\.replaceAll\('\}','\}\}'\)/,'the template escapes the system prompt');
- const prompt=ChatPromptTemplate.fromMessages([['system',SYSTEM.replaceAll('{','{{').replaceAll('}','}}')],['human','Evidence JSON:\n{evidence}\n\nQuestion:\n{question}']]);
- const [system,human]=await prompt.formatMessages({evidence:'{"task":"compare"}',question:'q'});
- assert.equal(system.content,SYSTEM);assert.match(human.content,/"task":"compare"/);
-});
 
 test('per-game stats keep missing values missing', async () => {
  const {summarizeResearch}=await import('./backend/assistant.mjs');

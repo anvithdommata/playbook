@@ -81,7 +81,6 @@ const sampleProviders = {
       hint: 'Sign in: agy login',
     },
   ],
-  langchain: { available: true, configured: true, model: 'gemini-3.1-flash-lite', thinking: 'low' },
 };
 
 const noneLocalProviders = {
@@ -131,47 +130,24 @@ const noneLocalProviders = {
       hint: 'Sign in: agy login',
     },
   ],
-  langchain: { available: false, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
 };
 
 const noneHostedProviders = {
   localCliEnabled: false,
   active: { mode: 'none', provider: null, model: null, effort: null },
   cliProviders: [],
-  langchain: { available: false, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
 };
 
-// 1. statusFromProviders & usageLine across null, none, unknown, CLI, and LangChain
+// 1. statusFromProviders & usageLine across null, none, unknown, and CLI
 assert.equal(usageLine(null), 'Fantasy football only');
 assert.equal(usageLine(undefined), 'Fantasy football only');
 
-const lcWithUsage = {
-  mode: 'langchain',
-  model: 'gemini-3.1-flash-lite',
-  ownModel: false,
-  configured: true,
-  minuteRequestLimit: 10,
-  globalDailyRequestLimit: 1000,
-  maxConcurrent: 2,
-  maxOutputTokens: 1200,
-  dailyRequestLimit: 50,
-  tokens: {
-    share: 20,
-    fiveHour: { limit: 50000, used: 12000, remaining: 38000 },
-    week: { limit: 500000, used: 40000, remaining: 460000 },
-  },
-};
-
-// Switching from langchain -> cli clears old limit/token numbers & sets ownModel=true
-const cliStatus = statusFromProviders(sampleProviders, lcWithUsage);
+const cliStatus = statusFromProviders(sampleProviders);
 assert.equal(cliStatus.mode, 'cli');
 assert.equal(cliStatus.ownModel, true);
-assert.equal(cliStatus.tokens, null, 'switching to CLI must clear old LangChain tokens');
-assert.equal(cliStatus.minuteRequestLimit, null, 'switching to CLI must clear old minuteRequestLimit');
-assert.equal(cliStatus.dailyRequestLimit, null, 'switching to CLI must clear old dailyRequestLimit');
 assert.equal(
   usageLine(cliStatus),
-  'Fantasy football only · Claude Code (Opus 5.6, high effort) · local CLI · not counted against Playbook limits',
+  'Fantasy football only · Claude Code (Opus 5.6, high effort) · local CLI',
 );
 assert.match(assistantStatusText(cliStatus), /Claude Code · Opus 5\.6 · high effort \(local CLI\)/);
 
@@ -181,11 +157,11 @@ const codexDefaultStatus = statusFromProviders({
 });
 assert.equal(
   usageLine(codexDefaultStatus),
-  'Fantasy football only · Codex CLI (Default model, low effort) · local CLI · not counted against Playbook limits',
+  'Fantasy football only · Codex CLI (Default model, low effort) · local CLI',
 );
 
-// mode 'none' sets configured=false, ownModel=false, all provider/model/thinking/tokens/limits null
-const noneLocalStatus = statusFromProviders(noneLocalProviders, lcWithUsage);
+// mode 'none' sets configured=false, ownModel=false, all provider/model/thinking/tokens null
+const noneLocalStatus = statusFromProviders(noneLocalProviders);
 assert.equal(noneLocalStatus.mode, 'none');
 assert.equal(noneLocalStatus.localCliEnabled, true);
 assert.equal(noneLocalStatus.configured, false);
@@ -194,18 +170,13 @@ assert.equal(noneLocalStatus.provider, null);
 assert.equal(noneLocalStatus.model, null);
 assert.equal(noneLocalStatus.thinking, null);
 assert.equal(noneLocalStatus.tokens, null);
-assert.equal(noneLocalStatus.minuteRequestLimit, null);
-assert.equal(noneLocalStatus.globalDailyRequestLimit, null);
-assert.equal(noneLocalStatus.maxConcurrent, null);
-assert.equal(noneLocalStatus.maxOutputTokens, null);
-assert.equal(noneLocalStatus.dailyRequestLimit, null);
 assert.equal(assistantStatusText(noneLocalStatus), 'Connect your AI to use the assistant.');
 assert.equal(
   usageLine(noneLocalStatus),
   'Fantasy football only · free local answers work · connect your AI in Account for full analysis',
 );
 
-const noneHostedStatus = statusFromProviders(noneHostedProviders, lcWithUsage);
+const noneHostedStatus = statusFromProviders(noneHostedProviders);
 assert.equal(noneHostedStatus.mode, 'none');
 assert.equal(noneHostedStatus.localCliEnabled, false);
 assert.equal(noneHostedStatus.configured, false);
@@ -214,11 +185,6 @@ assert.equal(noneHostedStatus.provider, null);
 assert.equal(noneHostedStatus.model, null);
 assert.equal(noneHostedStatus.thinking, null);
 assert.equal(noneHostedStatus.tokens, null);
-assert.equal(noneHostedStatus.minuteRequestLimit, null);
-assert.equal(noneHostedStatus.globalDailyRequestLimit, null);
-assert.equal(noneHostedStatus.maxConcurrent, null);
-assert.equal(noneHostedStatus.maxOutputTokens, null);
-assert.equal(noneHostedStatus.dailyRequestLimit, null);
 assert.equal(
   assistantStatusText(noneHostedStatus),
   'AI analysis isn’t available on the hosted site yet · free local answers work.',
@@ -228,10 +194,10 @@ assert.equal(
   "Fantasy football only · free local answers work · AI analysis isn't available on the hosted site yet",
 );
 
-// Missing or unknown mode NEVER defaults to 'langchain' (must resolve to 'none', ownModel: false)
-for (const badActive of [{}, { mode: '' }, { mode: 'byom' }, { mode: 'mystery' }]) {
-  const s = statusFromProviders({ ...sampleProviders, active: badActive }, lcWithUsage);
-  assert.equal(s.mode, 'none', `unknown/missing mode ${JSON.stringify(badActive)} must become 'none', never 'langchain'`);
+// Retired and unknown modes must resolve to none.
+for (const badActive of [{}, { mode: '' }, { mode: 'byom' }, { mode: 'mystery' }, { mode: 'langchain' }]) {
+  const s = statusFromProviders({ ...sampleProviders, active: badActive });
+  assert.equal(s.mode, 'none', `unknown/missing mode ${JSON.stringify(badActive)} must become 'none'`);
   assert.equal(s.ownModel, false);
   assert.equal(s.configured, false);
   assert.equal(s.tokens, null);
@@ -243,50 +209,21 @@ assert.equal(
   'AI analysis isn’t available on the hosted site yet · free local answers work.',
 );
 
-// LangChain mode with langchain.available: false resolves to 'none'
-const unavailableLcActive = statusFromProviders({
-  ...noneHostedProviders,
-  active: { mode: 'langchain', provider: 'gemini', model: 'gemini-3.1-flash-lite', effort: 'low' },
-});
-assert.equal(unavailableLcActive.mode, 'none');
-assert.equal(unavailableLcActive.configured, false);
-
-// LangChain usageLine with & without used counts
-const lcLimitsOnly = {
-  mode: 'langchain',
-  model: 'gemini-3.1-flash-lite',
-  ownModel: false,
-  tokens: { share: 20, fiveHour: { limit: 50000 }, week: { limit: 500000 } },
-};
-assert.equal(
-  usageLine(lcLimitsOnly),
-  'Fantasy football only · LangChain backup (gemini-3.1-flash-lite) · 50,000 tokens per 5 hours, 500,000 per week',
-);
-assert.equal(
-  usageLine(lcWithUsage),
-  'Fantasy football only · LangChain backup (gemini-3.1-flash-lite) · 38,000 of 50,000 tokens left this 5 hours · 460,000 this week',
-);
-
-// 2. messageMeta accuracy (CLI including Codex empty model, LangChain, local tool)
+// 2. messageMeta accuracy (CLI including Codex empty model, local tool)
 assert.match(
   messageMeta({ provider: 'Codex CLI', model: '', ownModel: true, thinking: 'medium', usage: { inputTokens: 100, outputTokens: 50 }, source: { week: 8 } }, { mode: 'cli', provider: 'codex', effort: 'medium' }),
   /Codex CLI · Default model · medium effort · local CLI · 150 tokens · saved week 8 forecasts/,
-);
-assert.match(
-  messageMeta({ provider: 'Playbook (Gemini)', model: 'gemini-3.1-flash-lite', ownModel: false, usage: { inputTokens: 80, outputTokens: 20 }, source: { week: 8 } }, { mode: 'langchain' }),
-  /LangChain backup · gemini-3\.1-flash-lite · 100 tokens · saved week 8 forecasts/,
 );
 assert.match(
   messageMeta({ model: null, mode: 'trending' }),
   /Playbook trending · no AI tokens used/,
 );
 // S8: explicit request-time provider snapshot & server response precedence
-const geminiReplyWithStaleCliActive = messageMeta(
-  { provider: 'Playbook (Gemini)', model: 'gemini-3.1-flash-lite', ownModel: false, usage: { inputTokens: 80, outputTokens: 20 }, source: { week: 8 } },
+const codexReplyWithStaleCliActive = messageMeta(
+  { provider: 'Codex CLI', model: '', thinking:'low', ownModel: true, usage: { inputTokens: 80, outputTokens: 20 }, source: { week: 8 } },
   { mode: 'cli', provider: 'claude', model: 'claude-opus-5-6', effort: 'high' },
 );
-assert.match(geminiReplyWithStaleCliActive, /LangChain backup · gemini-3\.1-flash-lite · 100 tokens · saved week 8 forecasts/);
-assert.ok(!geminiReplyWithStaleCliActive.includes('local CLI'));
+assert.match(codexReplyWithStaleCliActive, /Codex CLI · Default model · low effort · local CLI · 100 tokens · saved week 8 forecasts/);
 
 const cliOwnModelNullSnapshot = messageMeta(
   { mode: 'own_model', ownModel: true, provider: 'Claude Code', model: 'claude-opus-5-6', thinking: 'low', usage: { inputTokens: 40, outputTokens: 20 }, source: { week: 8 } },
@@ -338,7 +275,7 @@ assert.ok(noneLocalDrawer.includes('Sign in: claude auth login'), 'Drawer must s
 assert.ok(!noneLocalDrawer.includes('id="asw-provider"'), 'Drawer must not show dead select when nothing is usable');
 assert.ok(!/LangChain|Gemini API backup|shared model|BYOM|OpenRouter|API key|\.env/i.test(noneLocalDrawer));
 
-// 6. Mode 'none' + hosted (localCliEnabled: false, langchain.available: false)
+// 6. Mode 'none' + hosted (localCliEnabled: false)
 const noneHostedAccount = renderAccountModelPanel({ phase: 'ready', data: noneHostedProviders, status: noneHostedStatus });
 assert.ok(noneHostedAccount.includes('<h3>Connect your AI</h3>'), 'Hosted Account must render Connect your AI heading');
 assert.ok(noneHostedAccount.includes(CONNECT_AI_HOSTED_BODY), 'Account must render hosted Connect your AI body');
@@ -370,55 +307,25 @@ for (const [label, text] of [
   );
 }
 
-// 7. CLI active + langchain.available: false hides Gemini backup completely
-const cliNoGemini = {
-  ...sampleProviders,
-  langchain: { available: false, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
-};
-const cliNoGeminiDrawer = renderDrawerSwitcher({ phase: 'ready', data: cliNoGemini });
-assert.ok(cliNoGeminiDrawer.includes('id="asw-provider"'));
-assert.ok(!cliNoGeminiDrawer.includes('value="langchain"'), 'Drawer must hide LangChain when langchain.available is false');
-assert.ok(!cliNoGeminiDrawer.includes('LangChain'), 'Drawer must not mention LangChain when unavailable');
-assert.ok(!cliNoGeminiDrawer.includes('BYOM'));
-
-const cliNoGeminiAccount = renderAccountModelPanel({ phase: 'ready', data: cliNoGemini, status: cliStatus });
-assert.ok(cliNoGeminiAccount.includes('Local CLI providers'));
-assert.ok(!cliNoGeminiAccount.includes('data-am-use-langchain'), 'Account must hide LangChain when langchain.available is false');
-assert.ok(!cliNoGeminiAccount.includes('LangChain'));
-assert.ok(!/BYOM|OpenRouter|API key/i.test(cliNoGeminiAccount));
-
-// 8. CLI active + langchain.available: true keeps LangChain backup + limits
 const readyDrawer = renderDrawerSwitcher({ phase: 'ready', data: sampleProviders });
 assert.ok(readyDrawer.includes('id="asw-provider"'));
 assert.ok(readyDrawer.includes('id="asw-model"'));
 assert.ok(readyDrawer.includes('id="asw-effort"'));
 assert.ok(/value="cli:agy"[^>]*disabled/.test(readyDrawer), 'unusable agy option must be disabled');
 assert.ok(readyDrawer.includes('Sign in: agy login'));
-assert.ok(readyDrawer.includes('LangChain (Gemini API backup)'));
 assert.ok(readyDrawer.includes('data-asw-refresh'));
 assert.ok(!readyDrawer.includes('BYOM'));
 
-const lcDrawer = renderDrawerSwitcher({
-  phase: 'ready',
-  data: { ...sampleProviders, active: { mode: 'langchain', provider: 'gemini', model: 'gemini-3.1-flash-lite', effort: 'low' } },
-});
-assert.match(lcDrawer, /<label class="asw-field" hidden><span>Effort<\/span>/);
-
-const readyAccountLcActive = renderAccountModelPanel({
-  phase: 'ready',
-  data: { ...sampleProviders, active: { mode: 'langchain', provider: 'gemini', model: 'gemini-3.1-flash-lite', effort: 'low' } },
-  status: lcWithUsage,
-});
-assert.ok(readyAccountLcActive.includes('Use LangChain backup') || readyAccountLcActive.includes('data-am-use-langchain'));
-assert.ok(readyAccountLcActive.includes('38,000 of 50,000 left'), 'LangChain active Account panel must show token meters');
-
+const retired = { ...sampleProviders, active: { mode: 'none' } };
+assert.match(renderDrawerSwitcher({ phase:'ready', data:retired }), /Choose a provider/);
+assert.match(renderAccountModelPanel({ phase:'ready', data:retired }), /Choose a provider/);
+assert.match(assistantStatusText(statusFromProviders(retired)), /Choose a provider/);
+assert.doesNotMatch(readyDrawer, /LangChain|API backup/);
 const readyAccountCliActive = renderAccountModelPanel({ phase: 'ready', data: sampleProviders, status: cliStatus });
 assert.ok(readyAccountCliActive.includes('Local CLI providers'));
 assert.ok(readyAccountCliActive.includes('Re-check CLIs'));
 assert.ok(readyAccountCliActive.includes('v2.1.348'));
 assert.ok(readyAccountCliActive.includes('Sign in: agy login'));
-assert.ok(readyAccountCliActive.includes('Use LangChain backup'));
-assert.ok(!readyAccountCliActive.includes('38,000 of 50,000'), 'CLI active Account panel must not show stale LangChain token meters');
 assert.match(readyAccountCliActive, /data-am-cli-use="agy"[^>]*disabled/);
 
 // Codex empty model id renders selected Default model option
@@ -437,23 +344,11 @@ assert.match(unusableActiveDrawer, /<option value="cli:agy" selected[^>]*>Antigr
 assert.match(unusableActiveDrawer, /<select id="asw-model" data-asw-model disabled>/);
 assert.match(unusableActiveDrawer, /<select id="asw-effort" data-asw-effort disabled>/);
 
-// 9. B-001 unconfigured LangChain (when available: true) + 409 error helpers
-const unconfiguredLcData = {
-  ...sampleProviders,
-  langchain: { available: true, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
-};
-const unconfiguredLcDrawer = renderDrawerSwitcher({ phase: 'ready', data: unconfiguredLcData });
-assert.match(unconfiguredLcDrawer, /<option value="langchain"[^>]*disabled[^>]*>LangChain \(Gemini API backup\) — Not configured on this server<\/option>/);
-const unconfiguredLcAccount = renderAccountModelPanel({ phase: 'ready', data: unconfiguredLcData, status: cliStatus });
-assert.match(unconfiguredLcAccount, /data-am-use-langchain[^>]*disabled/);
-
 assert.equal(isProviderUnavailableError({ status: 409, code: 'PROVIDER_UNAVAILABLE' }), true);
 assert.equal(isProviderUnavailableError({ status: 409, code: 'NO_AI_CONNECTED' }), false);
 assert.equal(isProviderUnavailableError({ status: 409, code: 'CONFLICT_LOCKED' }), false);
 assert.equal(isNoAiConnectedError({ code: 'NO_AI_CONNECTED' }, 409), true);
 assert.equal(isNoAiConnectedError({ code: 'PROVIDER_UNAVAILABLE' }, 409), false);
-assert.match(unavailableProviderReason(unconfiguredLcData, { mode: 'langchain' }), /not configured/i);
-assert.match(unavailableProviderReason(cliNoGemini, { mode: 'langchain' }), /not available/i);
 assert.match(unavailableProviderReason(sampleProviders, { mode: 'byom' }), /not supported/i);
 assert.match(unavailableProviderReason(sampleProviders, { mode: 'cli', provider: 'agy' }), /agy login/i);
 
@@ -477,7 +372,6 @@ const xssProviders = {
       hint: 'Sign in: <script>alert(2)</script>',
     },
   ],
-  langchain: { available: true, configured: false, model: '<script>lc</script>', thinking: 'low' },
 };
 const xssDrawer = renderDrawerSwitcher({ phase: 'ready', data: xssProviders, error: '<script>err</script>' });
 assert.ok(!xssDrawer.includes('<script>') && !xssDrawer.includes('<img '));
@@ -490,4 +384,4 @@ assert.ok(!xssAccount.includes('<script>') && !xssAccount.includes('<img '));
 assert.ok(xssAccount.includes('&lt;script&gt;evilLabel()&lt;/script&gt;'));
 assert.ok(xssAccount.includes('&lt;script&gt;note&lt;/script&gt;'));
 
-console.log('PASS: assistant switcher unit tests (mode none local/hosted, CLI, LangChain available/hidden, cleared limits, Connect your AI, 409 NO_AI_CONNECTED, XSS escaping, zero BYOM/OpenRouter).');
+console.log('PASS: assistant switcher unit tests (mode none local/hosted, CLI, retired preference, Connect your AI, 409 NO_AI_CONNECTED, XSS escaping, zero BYOM/OpenRouter).');

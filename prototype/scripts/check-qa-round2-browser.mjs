@@ -543,7 +543,7 @@ try {
     assert.ok(!/Record score:.*\?/.test(recordText), `B2-006: Literal "?" found in Record score line: ${recordText}`);
     console.log('PASS B2-006: #commish Record score uses " · " separators (zero literal "?")');
 
-    // --- B2-007: Assistant drawer renders Connect your AI cleanly in mode 'none' (no BYOM, Gemini hidden when unavailable) ---
+    // --- B2-007: Assistant drawer renders Connect your AI cleanly in mode 'none' (no BYOM) ---
     for (const [localCliEnabled, expectedFragment] of [
       [true, 'Sign in to Claude Code, Codex or Antigravity on this computer, then re-check.'],
       [false, 'Using your own Claude, Codex or Antigravity plan isn’t available on the hosted site yet.'],
@@ -558,7 +558,6 @@ try {
             cliProviders: localCliEnabled
               ? [{ id: 'claude', label: 'Claude Code', cli: 'claude', efforts: ['low'], models: [{ id: 'claude-opus-5-6', label: 'Opus 5.6' }], installed: true, usable: false, auth: 'unauthenticated', hint: 'Sign in: claude auth login' }]
               : [],
-            langchain: { available: false, configured: false, model: 'gemini-3.1-flash-lite', thinking: 'low' },
           }),
         }),
       );
@@ -572,7 +571,7 @@ try {
       await page.locator('.drawer').waitFor({ state: 'detached', timeout: 5000 });
       await page.unroute('**/api/assistant/providers');
     }
-    console.log('PASS B2-007: Assistant drawer renders clean Connect your AI state in mode none (local CLI & hosted; 0 BYOM, Gemini hidden when unavailable)');
+    console.log('PASS B2-007: Assistant drawer renders clean Connect your AI state in mode none (local CLI & hosted; 0 BYOM)');
 
     await ctx1.close();
     await ctx2.close();

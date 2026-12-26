@@ -1,18 +1,14 @@
 import { dataPath } from './data-path.mjs';
 import { startAssistantTrace } from './assistant-tracing.mjs';
 import { assistantTools, comparisonCard } from './assistant-tools.mjs';
-import { SYSTEM, SYSTEM_OWN, PROMPT_VERSION, CLASSIFY_NOTE } from './assistant-system.mjs';
+import { SYSTEM, PROMPT_VERSION, CLASSIFY_NOTE } from './assistant-system.mjs';
 import { CAPABILITIES, calculateTrade } from './assistant-policy.mjs';
 import { readQuestion } from './assistant-language.mjs';
 import { planActions } from './assistant-actions.mjs';
-import { createTokenBudget, estimateTokens } from './assistant-budget.mjs';
 import { CLI_PROVIDERS, validateCli } from './assistant-cli-providers.mjs';
 import { getTrending } from './trending.mjs';
 import { readFile } from 'node:fs/promises';
 import { parseEnv } from 'node:util';
-import { ChatGoogle } from '@langchain/google';
-import { ChatPromptTemplate } from '@langchain/core/prompts';
-import { StringOutputParser } from '@langchain/core/output_parsers';
 
 // Keep automatic full-payload tracing off. Explicit redacted diagnostics are opt-in.
 process.env.LANGSMITH_TRACING = 'false';
@@ -25,21 +21,8 @@ export async function readLocalEnv() {
     return {};
   }
 }
-const isProduction = () => process.env.NODE_ENV === 'production';
 export async function assistantConfig() {
   const local = await readLocalEnv();
-  const key = isProduction()
-    ? ''
-    : process.env.GOOGLE_API_KEY ||
-      process.env.GEMINI_API_KEY ||
-      local.GOOGLE_API_KEY ||
-      local.GEMINI_API_KEY ||
-      '';
-  const model =
-    process.env.PLAYBOOK_GEMINI_MODEL || local.PLAYBOOK_GEMINI_MODEL || 'gemini-3.1-flash-lite';
-  // The browser never chooses an expensive model or elevates reasoning effort.
-  if (!['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].includes(model))
-    throw Object.assign(new Error('Unsupported assistant model configuration'), { status: 503 });
   const value = (name) => process.env[name] || local[name];
   const integer = (name, fallback, max, min = 1) => {
     const raw = value(name),
@@ -48,40 +31,15 @@ export async function assistantConfig() {
       throw Object.assign(new Error('Invalid assistant limit: ' + name), { status: 503 });
     return n;
   };
-  const thinking = value('PLAYBOOK_ASSISTANT_THINKING') || 'low';
-  if (!['low', 'medium', 'high'].includes(thinking))
-    throw Object.assign(new Error('Invalid assistant thinking setting'), { status: 503 });
   return {
-    key,
-    model,
-    thinking,
     tracingEnabled: value('PLAYBOOK_LANGSMITH_TRACING') === 'true',
     tracingProject: value('PLAYBOOK_LANGSMITH_PROJECT') || 'Playbook Assistant',
-    maxOutputTokens: integer('PLAYBOOK_ASSISTANT_MAX_OUTPUT_TOKENS', 700, 4096),
-    dailyRequestLimit: integer('PLAYBOOK_ASSISTANT_DAILY_LIMIT', 25, 1000),
-    minuteRequestLimit: integer('PLAYBOOK_ASSISTANT_MINUTE_LIMIT', 5, 100),
-    globalDailyRequestLimit: integer('PLAYBOOK_ASSISTANT_GLOBAL_DAILY_LIMIT', 100, 10000),
-    maxConcurrent: integer('PLAYBOOK_ASSISTANT_CONCURRENT_LIMIT', 2, 8),
     cliMaxConcurrent: integer('PLAYBOOK_ASSISTANT_CLI_CONCURRENT_LIMIT', 8, 32),
-    ownerTokens5h: integer('PLAYBOOK_ASSISTANT_OWNER_TOKENS_5H', 1000000, 1000000000, 1000),
-    ownerTokensWeek: integer('PLAYBOOK_ASSISTANT_OWNER_TOKENS_WEEK', 10000000, 10000000000, 1000),
-    userShare: integer('PLAYBOOK_ASSISTANT_USER_SHARE', 20, 1000, 1),
   };
 }
 
-export function assistantFinalText(message) {
-  const content = message?.content;
-  if (typeof content === 'string') return content;
-  return Array.isArray(content)
-    ? content
-        .filter((part) => part?.type === 'text' && part.thought !== true)
-        .map((part) => part.text || '')
-        .join('')
-    : '';
-}
-export function assistantProviderError(error, label = 'Gemini') {
+export function assistantProviderError(error, label = 'Assistant') {
   const code = Number(error?.statusCode || error?.status || error?.response?.status);
-  const own = label !== 'Gemini';
   let status = 502,
     message = `${label} could not complete the request. Check the connection and try again.`;
   if (code === 503 || code === 529) {
@@ -89,19 +47,13 @@ export function assistantProviderError(error, label = 'Gemini') {
     message = `${label} is temporarily busy. Try again shortly. Your model has not been changed.`;
   } else if (code === 429) {
     status = 429;
-    message = own
-      ? `${label} rate-limited your key or its quota is used up. Check your ${label} account.`
-      : 'Google has rate-limited this Gemini key or its quota is exhausted. Wait before retrying, or check your Google quota.';
+    message = `${label} reached its usage quota. Try again later.`;
   } else if (code === 401 || code === 403) {
     status = 503;
-    message = own
-      ? `${label} rejected your saved key or model access. Update it in Account.`
-      : 'Google rejected the configured Gemini credentials or model access. The owner needs to check the private key and API permissions.';
-  } else if (code === 404 || (code === 400 && own)) {
+    message = `${label} rejected your credentials. Sign in again.`;
+  } else if (code === 404 || code === 400) {
     status = 503;
-    message = own
-      ? `${label} doesn't recognise the model you chose. Change the model name in Account.`
-      : 'The configured Gemini model is unavailable for this key. Ask the owner to check model access.';
+    message = `${label} doesn't recognise the selected model. Choose another model in Account.`;
   } else if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
     status = 504;
     message = `${label} did not respond within 45 seconds. You can retry manually; no automatic retry or model switch was made.`;
@@ -344,7 +296,6 @@ function chartFor(
 export function createAssistant(
   db,
   {
-    invoke,
     /** The saved forecast to answer from. The archived file is the only one with Sleeper reference points. */
     readSnapshot = async (source) =>
       JSON.parse(await readFile(dataPath('projection-snapshot.json'), 'utf8')),
@@ -356,98 +307,53 @@ export function createAssistant(
     now = () => Date.now(),
   } = {},
 ) {
-  const budget = createTokenBudget(db, { now });
-  const limits = (c) => ({
-    dailyRequestLimit: 25,
-    minuteRequestLimit: 5,
-    globalDailyRequestLimit: 100,
-    maxConcurrent: 2,
-    cliMaxConcurrent: 8,
-    maxOutputTokens: 700,
-    ownerTokens5h: 1000000,
-    ownerTokensWeek: 10000000,
-    userShare: 20,
-    ...c,
-  });
   const busy = new Set();
-  let concurrent = 0,
-    cliConcurrent = 0;
+  let cliConcurrent = 0;
   const fail = (status, message, code) => {
     throw Object.assign(new Error(message), { status, safe: true, ...(code ? { code } : {}) });
   };
   const NONE = { mode: 'none', provider: null, model: null, effort: null };
   const isCliEnabled = () => !!cliProviders?.enabled;
-  async function preference(user) {
+  async function selection(user) {
     const saved = user && await db.one('SELECT mode,provider,model,effort FROM assistant_preferences WHERE user_id=?', user.id);
-    return saved?.mode === 'cli' && !isCliEnabled() ? null : saved;
-  }
-  async function hasStoredCredential(user) {
-    return Boolean(
-      user && await db.one('SELECT 1 FROM assistant_credentials WHERE user_id=?', user.id),
-    );
+    const localCliEnabled = isCliEnabled();
+    const health = localCliEnabled ? await cliProviders.checkAll(user) : [];
+    // A retired selection needs an explicit replacement, even if a CLI is ready.
+    const active = saved && saved.mode !== 'byom'
+      ? saved.mode === 'cli' && localCliEnabled ? saved : { ...NONE }
+      : firstCli(health) || { ...NONE };
+    return { active, localCliEnabled, cliProviders: health };
   }
   function firstCli(health) {
     const first = CLI_PROVIDERS.find(p => health.some(h => h.id === p.id && h.usable));
     return first ? { mode: 'cli', provider: first.id, model: first.models[0].id, effort: 'low' } : null;
   }
 
-  function choose(saved, c, health, usedByom, production) {
-    const mode = saved?.mode;
-    if (mode === 'cli') return { ...saved };
-    if (production) return firstCli(health) || { ...NONE };
-    if (mode === 'byom' || (!mode && usedByom)) return firstCli(health) || { ...NONE };
-    if (c.key) return { mode: 'langchain', provider: 'gemini', model: c.model, effort: c.thinking };
-    return firstCli(health) || { ...NONE };
-  }
-
-  async function providers(user, c) {
-    const production = isProduction() || !!cliProviders?.remote;
-    const saved = await preference(user);
-    c ??= await getConfig();
-    const localCliEnabled = isCliEnabled();
-    const health = localCliEnabled ? await cliProviders.checkAll(user) : [];
-    const usedByom = saved?.mode === 'byom' || (!saved && await hasStoredCredential(user));
+  async function providers(user) {
+    const { active, localCliEnabled, cliProviders: health } = await selection(user);
     return {
       localCliEnabled,
       ...(cliProviders?.remote && { devices: await cliProviders.list(user) }),
-      active: choose(saved, c, health, usedByom, production),
+      active,
       cliProviders: health,
-      langchain: {
-        available: !production,
-        configured: !production && Boolean(c.key),
-        model: c.model,
-        thinking: c.thinking,
-      },
     };
   }
 
   async function selectProvider(user, { mode, provider, model, effort }) {
-    if (!['cli', 'langchain'].includes(mode)) fail(400, 'Invalid assistant mode.');
-    let c;
-    if (mode === 'cli') {
-      if (!isCliEnabled()) fail(403, 'Local CLI providers are disabled.');
-      if (model === undefined) model = CLI_PROVIDERS.find(p => p.id === provider)?.models[0].id;
-      if (effort === undefined) effort = 'low';
-      const entry = validateCli({ provider, model, effort });
-      const health = await cliProviders.checkAll(user);
-      if (cliProviders.remote && !entry.models.some(m => m.id === model)) fail(400, 'Select a supported model.');
-      const found = health.find(p => p.id === provider);
-      if (!found?.usable)
-        fail(409, found?.hint || `${entry.label} is not available.`, 'PROVIDER_UNAVAILABLE');
-    } else {
-      if (isProduction() || cliProviders?.remote) fail(403, 'Shared Gemini is disabled in production.');
-      if (effort !== undefined && !['low', 'medium', 'high'].includes(effort))
-        fail(400, 'Invalid reasoning effort.');
-      provider = model = null;
-      effort = null;
-      c = await getConfig();
-      if (!c.key)
-        fail(409, 'LangChain backup is not configured. Add GOOGLE_API_KEY in .env.local or choose another provider.', 'PROVIDER_UNAVAILABLE');
-    }
+    if (mode !== 'cli') fail(400, 'Invalid assistant mode.');
+    if (!isCliEnabled()) fail(403, 'Local CLI providers are disabled.');
+    if (model === undefined) model = CLI_PROVIDERS.find(p => p.id === provider)?.models[0].id;
+    if (effort === undefined) effort = 'low';
+    const entry = validateCli({ provider, model, effort });
+    const health = await cliProviders.checkAll(user);
+    if (cliProviders.remote && !entry.models.some(m => m.id === model)) fail(400, 'Select a supported model.');
+    const found = health.find(p => p.id === provider);
+    if (!found?.usable)
+      fail(409, found?.hint || `${entry.label} is not available.`, 'PROVIDER_UNAVAILABLE');
     await db.run(`INSERT INTO assistant_preferences(user_id,mode,provider,model,effort,updated)
       VALUES(?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode,
       provider=excluded.provider,model=excluded.model,effort=excluded.effort,updated=excluded.updated`, user.id, mode, provider, model, effort ?? null, now());
-    return providers(user, c);
+    return providers(user);
   }
 
   async function refreshProviders(user) {
@@ -456,43 +362,26 @@ export function createAssistant(
   }
 
   async function status(user) {
-    const c = limits(await getConfig());
-    const { active, cliProviders: health, localCliEnabled, langchain } = await providers(user, c);
+    const { active, cliProviders: health, localCliEnabled } = await selection(user);
     const cli = health.find(p => p.id === active.provider);
     const { mode, model, provider, effort } = active;
     const own = mode === 'cli';
-    const none = mode === 'none';
     return {
       promptVersion: PROMPT_VERSION,
-      minuteRequestLimit: own || none ? null : c.minuteRequestLimit,
-      globalDailyRequestLimit: own || none ? null : c.globalDailyRequestLimit,
-      maxConcurrent: own || none ? null : c.maxConcurrent,
-      configured: own ? !!cli?.usable : none ? false : !!langchain.configured,
-      model: none ? null : model,
+      configured: !!cli?.usable,
+      model,
       provider: own
         ? cli?.label || CLI_PROVIDERS.find(p => p.id === provider)?.label || provider
-        : none
-          ? null
-          : 'Playbook (Gemini)',
+        : null,
       ownModel: own,
-      thinking: none ? null : effort,
+      thinking: effort,
       mode, activeProvider: provider, activeModel: model, activeEffort: effort, localCliEnabled,
       cliProviders: health.map(({ id, label, installed, auth, authDetail, usable, version, hint }) =>
         ({ id, label, installed, auth, authDetail, usable, version, hint })),
-      maxOutputTokens: own || none ? null : c.maxOutputTokens,
       singleTurn: true,
-      dailyRequestLimit: own || none ? null : c.dailyRequestLimit,
       tasks: CAPABILITIES,
       canPrepareChanges: true,
-      tokens: none
-        ? null
-        : user
-          ? await budget.usage(user.id, c)
-          : {
-              share: c.userShare,
-              fiveHour: { limit: Math.floor(c.ownerTokens5h / c.userShare) },
-              week: { limit: Math.floor(c.ownerTokensWeek / c.userShare) },
-            },
+      tokens: null,
     };
   }
   async function answer(user, payload, signal) {
@@ -502,16 +391,15 @@ export function createAssistant(
       payload.question.length > 500
     )
       fail(400, 'Ask a question with 1–500 characters');
-    const config = limits(await getConfig());
+    const config = { cliMaxConcurrent: 8, ...await getConfig() };
     if (busy.has(user.id)) fail(429, 'Your previous assistant request is still running');
     const question = payload.question.trim(),
       source = payload.source === 'sleeper' ? 'sleeper' : 'playbook';
     busy.add(user.id);
     let trace = null,
       traceResult = { status: 'error' },
-      reservation = null,
-      providerLabel = 'Gemini',
-      heldShared = false,
+      eventId = null,
+      providerLabel = 'Assistant',
       heldCli = false;
     try {
       if (
@@ -604,31 +492,16 @@ export function createAssistant(
           { mode: 'needs_data' },
         );
 
-      const production = isProduction() || !!cliProviders?.remote;
-      const saved = await preference(user);
-      const usedByom = saved?.mode === 'byom' || (!saved && await hasStoredCredential(user));
-      const lcOk = !production && Boolean(config.key);
-      const needCli = saved?.mode === 'cli' || production || usedByom || !lcOk;
-      const health = isCliEnabled() && needCli ? await cliProviders.checkAll(user) : [];
-      const active = choose(saved, config, health, usedByom, production);
-      const own = active.mode === 'cli';
-      if (active.mode === 'cli') {
-        const cli = health.find(p => p.id === active.provider);
-        if (!cli?.usable) fail(503, cli?.hint || 'Check the selected CLI and refresh providers.');
-        providerLabel = cli.label;
-        if (cliConcurrent >= config.cliMaxConcurrent)
-          fail(429, 'Too many local CLI requests are running right now. Try again shortly.');
-        cliConcurrent++;
-        heldCli = true;
-      } else if (active.mode === 'langchain') {
-        if (production || !config.key)
-          fail(409, 'Connect your AI to use the assistant.', 'NO_AI_CONNECTED');
-        if (concurrent >= config.maxConcurrent) fail(429, 'Assistant is busy. Try again shortly.');
-        concurrent++;
-        heldShared = true;
-      } else {
+      const { active, cliProviders: health } = await selection(user);
+      if (active.mode !== 'cli')
         fail(409, 'Connect your AI to use the assistant.', 'NO_AI_CONNECTED');
-      }
+      const cli = health.find(p => p.id === active.provider);
+      if (!cli?.usable) fail(503, cli?.hint || 'Check the selected CLI and refresh providers.');
+      providerLabel = cli.label;
+      if (cliConcurrent >= config.cliMaxConcurrent)
+        fail(429, 'Too many local CLI requests are running right now. Try again shortly.');
+      cliConcurrent++;
+      heldCli = true;
 
       const normalized = (s) =>
         s
@@ -834,34 +707,10 @@ export function createAssistant(
       );
       if (evidence.length > 24000)
         fail(413, 'Assistant context is too large; select fewer players.');
-      const day = new Date(now()).toISOString().slice(0, 10),
-        minute = Math.floor(now() / 60000);
-      const system = own ? SYSTEM_OWN : SYSTEM;
-      const estimate = estimateTokens(system, evidence, question) + (own ? 0 : config.maxOutputTokens);
-      // Limits shared by everyone are checked one request at a time; people using their own AI only wait for themselves.
-      await db.transaction(async () => {
-        if (!own) {
-          const usage =
-            (await db.one('SELECT requests FROM assistant_usage WHERE user_id=? AND day=?', user.id, day))?.requests || 0;
-          if (usage >= config.dailyRequestLimit)
-            fail(429, `Daily assistant limit reached (${config.dailyRequestLimit} requests).`);
-          const total =
-            (await db.one('SELECT SUM(requests) AS n FROM assistant_usage WHERE day=?', day)).n ||
-            0;
-          if (total >= config.globalDailyRequestLimit)
-            fail(429, 'The app-wide daily assistant limit has been reached.');
-          const recent =
-            (await db.one('SELECT requests FROM assistant_rate_windows WHERE user_id=? AND minute=?', user.id, minute))?.requests || 0;
-          if (recent >= config.minuteRequestLimit)
-            fail(429, 'Assistant requests are too frequent. Try again next minute.');
-        }
-        reservation = await budget.reserve(user.id, estimate, config, { byo: own });
-        if (!own) {
-          await db.run('INSERT INTO assistant_usage(user_id,day,requests) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET requests=assistant_usage.requests+1', user.id, day);
-          await db.run('DELETE FROM assistant_rate_windows WHERE minute<?', minute - 2);
-          await db.run('INSERT INTO assistant_rate_windows VALUES(?,?,1) ON CONFLICT(user_id,minute) DO UPDATE SET requests=assistant_rate_windows.requests+1', user.id, minute);
-        }
-      }, own ? 'assistant:' + user.id : 'assistant');
+      const system = SYSTEM;
+      // Record CLI usage even on failure or when a CLI omits token counts.
+      const estimate = Math.ceil((system.length + evidence.length + question.length) / 4);
+      eventId = (await db.one('INSERT INTO assistant_token_events(user_id,at,tokens,byo) VALUES(?,?,?,1) RETURNING id', user.id, now(), estimate)).id;
       trace = await startTrace({
         tracingEnabled: config.tracingEnabled,
         tracingProject: config.tracingProject,
@@ -878,47 +727,17 @@ export function createAssistant(
         tools: toolResults.map((t) => t.name),
       });
       const human = `Evidence JSON:\n${evidence}\n\nQuestion:\n${question}`;
-      let response;
-      if (active.mode === 'cli')
-        response = await cliProviders.call(active, { system, user: human, signal }, user);
-      else if (invoke) {
-        response = await invoke({ question, evidence, config, system });
-      } else {
-        const llm = new ChatGoogle({
-          model: config.model,
-          apiKey: config.key,
-          platformType: 'gai',
-          reasoningEffort: config.thinking,
-          maxOutputTokens: config.maxOutputTokens,
-          maxRetries: 0,
-        });
-        // The system prompt contains a JSON example; double its braces so the template keeps them as text.
-        const prompt = ChatPromptTemplate.fromMessages([
-          ['system', SYSTEM.replaceAll('{','{{').replaceAll('}','}}')],
-          ['human', 'Evidence JSON:\n{evidence}\n\nQuestion:\n{question}'],
-        ]);
-        // Explicit LangChain pipeline; no agent loops, web search or tracing callbacks.
-        const messages = await prompt.formatMessages({ evidence, question });
-        const message = await llm.invoke(messages, {
-          signal: AbortSignal.timeout(45000),
-          callbacks: [],
-          tags: ['playbook-assistant'],
-          tracingEnabled: false,
-        });
-        const text = await new StringOutputParser().invoke(assistantFinalText(message));
-        response = { text, usage: message.usage_metadata };
-      }
+      const response = await cliProviders.call(active, { system, user: human, signal }, user);
       const input = Number(response.usage?.input_tokens) || 0,
         output = Number(response.usage?.output_tokens) || 0;
-      await budget.settle(reservation, input + output);
-      reservation = null;
-      if (!own) await db.run('UPDATE assistant_usage SET input_tokens=input_tokens+?,output_tokens=output_tokens+? WHERE user_id=? AND day=?', input, output, user.id, day);
+      await db.run('UPDATE assistant_token_events SET tokens=?,settled=1 WHERE id=?', input + output || estimate, eventId);
+      eventId = null;
       const reply = parseReply(response.text);
       const base = {
         task,
         model: active.model,
-        provider: own ? providerLabel : 'Playbook (Gemini)',
-        ownModel: own,
+        provider: providerLabel,
+        ownModel: true,
         thinking: active.effort,
         promptVersion: PROMPT_VERSION,
         usage: { inputTokens: input, outputTokens: output },
@@ -928,7 +747,6 @@ export function createAssistant(
           issuedAt: snapshot.issuedAt,
           archived: snapshot.archived !== false,
         },
-        tokens: await budget.usage(user.id, config),
       };
       traceResult = {
         status: 'success',
@@ -967,48 +785,36 @@ export function createAssistant(
         ...base,
         answer: text.slice(0, 5000),
         clarify: reply.clarify,
-        mode: own ? 'own_model' : 'gemini',
+        mode: 'own_model',
         decision,
         chart,
         charts: charts.length ? charts : chart ? [chart] : [],
         actions: plan.proposals,
         toolsUsed: toolResults.map((t) => t.name),
-        requestsRemaining: own
-          ? null
-          : Math.max(
-              0,
-              config.dailyRequestLimit -
-                (await db.one('SELECT requests FROM assistant_usage WHERE user_id=? AND day=?', user.id, day)).requests,
-            ),
+        requestsRemaining: null,
       };
     } catch (error) {
-      // Server log only, so an unexpected failure is diagnosable; keys are redacted and nothing extra reaches the browser.
+      // Keep raw CLI messages and prompts out of logs.
       if (!error.safe && !cliProviders?.remote) {
-        const keyText = String(config?.key || '');
-        const clean = (s) => (keyText ? String(s).split(keyText).join('[key]') : String(s));
         console.error(
           'Assistant failure:',
           error?.name,
           error?.status ?? error?.statusCode ?? '',
-          clean(error?.message).slice(0, 300),
-          clean(error?.stack?.split(/\r?\n/)[1] || '').trim(),
         );
       }
       const mapped = error.safe ? error : assistantProviderError(error, providerLabel);
       traceResult = { status: 'error', statusCode: mapped.status };
       throw mapped;
     } finally {
-      if (reservation)
-        try {
-          await budget.settle(reservation);
-        } catch {}
+      if (eventId) {
+        try { await db.run('UPDATE assistant_token_events SET settled=1 WHERE id=?', eventId); } catch {}
+      }
       try {
         await trace?.finish(traceResult);
       } catch {}
-      if (heldShared) concurrent--;
       if (heldCli) cliConcurrent--;
       busy.delete(user.id);
     }
   }
-  return { status, providers, selectProvider, refreshProviders, answer, budget };
+  return { status, providers, selectProvider, refreshProviders, answer };
 }
