@@ -1,6 +1,7 @@
+import {watchDraft} from './live-drafts.js';
 import {openConfirmDialog,openPromptDialog} from './dialogs.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const contexts=new Map(),draftSelections=new Map(),draftQueueDrafts=new Map();let poll=null,renderGeneration=0;
+const contexts=new Map(),draftSelections=new Map(),draftQueueDrafts=new Map();let stopDraft=null,renderGeneration=0;
 const ctxKey=c=>c.league.id+':'+c.user.id;
 const active=()=>{const d=document.querySelector('#native-engine')?.dataset;return d?contexts.get(d.league+':'+d.user):null;};
 async function api(path,data){const r=await fetch('/api'+path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});const b=await r.json();if(!r.ok)throw Error(b.error||'Request failed');return b;}
@@ -27,7 +28,7 @@ function draftHtml(d,c,phase=d?.status,owner){
  return `<div class="engine-draft-layout"><section class="engine-draft-controls" aria-label="Draft status and controls"><div class="engine-draft-meta"><span class="op-badge">${esc(DRAFT_LABEL[phase]||phase)}</span><span>${d.picks.length}/${d.rounds*d.teams.length} picks</span><span>Deadline ${esc(time(d.deadline))}</span></div><p class="engine-draft-clock">${phase==='COMPLETE'?'Draft complete. Picks are saved to each roster.':phase==='STALLED'?'Draft stalled: no available players remain for automatic pick. The league manager can pause and undo or expand the catalog.':phase==='AWAITING_AUTOPICK'?`Time ran out for ${esc(c.label(owner))}. An automatic pick is being made from their queue.`:`On the clock: ${esc(c.label(owner))}`}</p>${pickForm}${managerControls}</section><section class="engine-draft-board" aria-label="Draft board"><div class="engine-draft-board-head"><h3>Draft board</h3><span class="count-badge">${d.picks.length} ${d.picks.length===1?'PICK':'PICKS'}</span></div>${d.picks.length?`<ol class="engine-draft-picks">${pickItems}</ol>`:'<p class="source-note">No picks made yet.</p>'}</section></div>`;
 }
 export async function enginePanel(league,user,players,members,section='all',formatConfig=null){
- const generation=++renderGeneration;clearInterval(poll);
+ const generation=++renderGeneration;stopDraft?.();
  const [draft,s,deadline,notifications,notes,reports]=await Promise.all([api(`/leagues/${league.id}/draft-state`),api(`/leagues/${league.id}/season`),api(`/leagues/${league.id}/waiver-deadline`),api('/notifications'),api('/board-notes'),league.manager?api(`/leagues/${league.id}/reports`):[]]);if(generation!==renderGeneration)return '';
  const ctx={league,user,players,notes,label:id=>members.find(m=>m.id===id)?.label||'Unknown team',player:id=>players.find(p=>p.id===id)?.name||id};
  contexts.set(league.id+':'+user.id,ctx);
@@ -49,7 +50,17 @@ export async function enginePanel(league,user,players,members,section='all',form
  <details><summary>Notifications (${notifications.items.filter(n=>!n.seen).length} unread)</summary><p>In-app only. Email, SMS and mobile push are not connected.</p>${button(notifications.enabled?'Disable new notifications':'Enable new notifications','notification-toggle',`data-enabled="${!notifications.enabled}"`)}${button('Mark all read','notifications-read')}${notifications.items.map(n=>`<p>${n.seen?'Read':'New'} · ${esc(n.kind)} · ${esc(time(n.created))}</p>`).join('')||'<p>No notifications.</p>'}</details>
  ${league.manager?`<details data-engine-section="reports" ><summary>Message reports</summary>${reports.map(r=>`<p>${esc(r.reason)} · ${r.status}<br>${esc(r.body)}${r.status==='OPEN'?button('Resolve report','report-resolve',`data-id="${r.id}"`):''}</p>`).join('')||'<p>No reports.</p>'}</details>`:''}
  </section>`;
- poll=setInterval(async()=>{if(!document.querySelector('#native-draft-state')){clearInterval(poll);return;}if(document.hidden||document.activeElement?.closest('#native-draft-state form'))return;try{const state=await api(`/leagues/${ctx.league.id}/draft-state`);if(active()===ctx){const root=document.querySelector('#native-draft-state');if(root){const liveForm=root.querySelector('form[data-engine-form="draft-pick"]');const liveSelect=liveForm?.querySelector('select[name="player"]');if(liveForm&&liveSelect&&liveSelect.value)draftSelections.set(ctxKey(ctx),{pickCount:Number(liveForm.dataset.pickCount),owner:liveForm.dataset.owner||'',player:liveSelect.value});const draftKey=`${state.phase||''}|${state.onClock||''}|${state.draft?.status||''}|${state.draft?.revision??''}|${state.draft?.picks?.length??0}`;if(root.dataset.draftKey!==draftKey){root.innerHTML=draftHtml(state.draft,ctx,state.phase,state.onClock);root.dataset.draftKey=draftKey;}}}}catch(e){error(e);}},5000);
+ stopDraft=watchDraft({
+  league:league.id,initial:draft,error,
+  mounted:()=>active()===ctx&&document.querySelector('#native-draft-state'),
+  read:()=>api(`/leagues/${league.id}/draft-state`),
+  render(state){
+   const root=document.querySelector('#native-draft-state');
+   if(!root||active()!==ctx)return;
+   if(state.draft)document.querySelector('#native-engine form[data-engine-form="draft-start"]')?.remove();
+   const liveForm=root.querySelector('form[data-engine-form="draft-pick"]');const liveSelect=liveForm?.querySelector('select[name="player"]');if(liveForm&&liveSelect&&liveSelect.value)draftSelections.set(ctxKey(ctx),{pickCount:Number(liveForm.dataset.pickCount),owner:liveForm.dataset.owner||'',player:liveSelect.value});const draftKey=`${state.phase||''}|${state.onClock||''}|${state.draft?.status||''}|${state.draft?.revision??''}|${state.draft?.picks?.length??0}`;if(root.dataset.draftKey!==draftKey){root.innerHTML=draftHtml(state.draft,ctx,state.phase,state.onClock);root.dataset.draftKey=draftKey;}
+  }
+ });
  return html;
 }
 document.addEventListener('change',e=>{
