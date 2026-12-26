@@ -20,6 +20,28 @@ const panel=machine('idle',{
 
 let providersData=null,statusData=null,message='',tone='',reloadFailed=false,loadSeq=0,appliedSeq=0,activeMutationSeq=0,pendingSync=null,pendingPanelFocus='';
 const cliDrafts=new Map();
+let pairing=null;
+
+function computers(devices,busy){
+ if(!devices)return '';
+ const disabled=busy?'disabled':'';
+ const show=pairing&&pairing.expires>Date.now()&&!devices.some(d=>!pairing.known.has(d.id));
+ return `<section class="am-section" aria-label="Your computers">
+  <div class="am-section-head"><div><h3>Your computers</h3><p class="am-lede">Keep the helper running on your own computer. Re-check CLIs after connecting.</p></div>
+   <button type="button" class="button small" id="am-pair" ${disabled}>Connect a computer</button></div>
+  <div class="am-cli-list">
+  ${show?`<div class="am-cli-card" role="status" style="overflow-wrap:anywhere">
+   <p>In the Playbook prototype folder, run</p>
+   <code>node helper/playbook-helper.mjs ${esc(location.origin)}</code>
+   <p>Enter <strong>${esc(pairing.code)}</strong> when prompted. This code expires at ${esc(new Date(pairing.expires).toLocaleTimeString())}. Keep it private.</p>
+  </div>`:''}
+  ${devices.map(d=>`<div class="am-backup-row">
+   <div><strong>Computer ${esc(d.id.slice(0,6))}</strong><p class="am-cli-detail">${d.connected?'Connected':'Disconnected'} &middot; Paired ${esc(new Date(d.created).toLocaleString())}</p></div>
+   <button type="button" class="button small" data-am-remove="${esc(d.id)}" aria-label="Remove computer ${esc(d.id.slice(0,6))}" ${disabled}>Remove</button>
+  </div>`).join('')}
+  </div>
+ </section>`;
+}
 
 const n=v=>Number(v||0).toLocaleString();
 function meter(label,w){
@@ -86,7 +108,7 @@ export function renderAccountModelPanel({phase='idle',data=null,status=null,draf
   :'';
 
  let connectSection='';
- if(mode==='none'){
+ if(mode==='none'&&!data.devices){
   const hasUsableCli=cliList.some(c=>c.usable);
   if(data.localCliEnabled&&!hasUsableCli){
    connectSection=`<section class="am-section am-connect-card" aria-label="Connect your AI" data-am-connect="local">
@@ -168,7 +190,7 @@ export function renderAccountModelPanel({phase='idle',data=null,status=null,draf
   </section>`;
  }
 
- return `${headBase}${activeBadge(data)}</div>${feedback}${connectSection}${cliSection}${lcSection}`;
+ return `${headBase}${activeBadge(data)}</div>${feedback}${computers(data.devices,busy)}${connectSection}${cliSection}${lcSection}`;
 }
 
 function paint(){
@@ -204,6 +226,7 @@ async function fetchData(knownUser){
 }
 
 function setSignedOut(){
+ pairing=null;
  providersData=null;statusData=null;message='';tone='';reloadFailed=false;
  panel.send('out');
 }
@@ -331,6 +354,21 @@ async function act(fn,okMessage,{transition='save',reFetch=false}={}){
 if(typeof document!=='undefined'&&document.addEventListener){
  document.addEventListener('click',e=>{
   const t=e.target;if(!t.closest?.('#'+ID))return;
+  if(t.closest('#am-pair')){
+   const auth=providerAuthEpoch();
+   act(async()=>{
+    const result=await apiRequest('/assistant/helper/code',{});
+    if(auth!==providerAuthEpoch())return;
+    pairing={...result,known:new Set(providersData.devices.map(d=>d.id))};
+    setTimeout(()=>{if(pairing?.code===result.code){pairing=null;paint()}},300000);
+   },'');
+   return;
+  }
+  const remove=t.closest('[data-am-remove]');
+  if(remove){
+   act(()=>apiRequest('/assistant/helper/remove',{id:remove.dataset.amRemove}),'Computer removed.').then(()=>document.getElementById('am-pair')?.focus());
+   return;
+  }
   const cliBtn=t.closest('[data-am-cli-use]');
   if(cliBtn){
    const id=cliBtn.dataset.amCliUse;
@@ -391,6 +429,7 @@ if(typeof document!=='undefined'&&document.addEventListener){
   panel.send('sync');
  });
  document.addEventListener('playbook:auth-change',e=>{
+  pairing=null;
   const authSeq=noteProviderAuthChange(e);
   ++loadSeq;
   activeMutationSeq=0;

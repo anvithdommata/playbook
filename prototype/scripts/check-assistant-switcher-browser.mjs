@@ -296,6 +296,10 @@ try {
     const mobile = width < 500;
     const providersState = makeProvidersFixture({ langchainAvailable: true, langchainConfigured: true });
     const selectPosts = [];
+    providersState.devices = [
+      {id:'aabbcc', created:Date.now(), connected:true},
+      {id:'112233', created:Date.now(), connected:false},
+    ];
     let refreshCount = 0;
 
     const ctx = await browser.newContext({
@@ -321,6 +325,13 @@ try {
       if (p === '/api/auth/me') return json({ user: { id: 'u1', email: 'coach@example.test', role: 'USER' }, emailDelivery: false });
       if (p === '/api/auth/mfa/status') return json({ enabled: false, configured: false, emailDelivery: false });
       if (p === '/api/leagues') return json([{ id: 'lg1', name: '12-Team PPR League', manager: true, faab: 100 }]);
+      if (p === '/api/assistant/helper/code' && req.method() === 'POST')
+        return json({code:'AABBCCDD-112233445566', expires:Date.now()+300000});
+      if (p === '/api/assistant/helper/remove' && req.method() === 'POST') {
+        const {id} = req.postDataJSON();
+        providersState.devices = providersState.devices.filter(d=>d.id!==id);
+        return json(providersState);
+      }
       if (p === '/api/assistant/providers' && req.method() === 'GET') return json(providersState);
       if (p === '/api/assistant/status' && req.method() === 'GET') return json(makeStatusFrom(providersState));
       if (p === '/api/assistant/providers/select' && req.method() === 'POST') {
@@ -353,6 +364,17 @@ try {
     await page.goto(`${app.url}/#account`, { waitUntil: 'networkidle' });
     await page.locator('#assistant-model-panel .am-cli-card').first().waitFor({ timeout: 5000 });
 
+    const pair = page.locator('#am-pair');
+    await pair.press('Enter');
+    await page.getByText('AABBCCDD-112233445566').waitFor({timeout:5000});
+    assert.ok(await pair.evaluate(el=>document.activeElement===el));
+    const computers = page.getByRole('region',{name:'Your computers'});
+    assert.ok((await computers.textContent()).includes('node helper/playbook-helper.mjs ' + app.url));
+    assert.match(await computers.textContent(), /Connected.*Disconnected/s);
+    await computers.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    for (const button of await computers.getByRole('button').all()) await button.click({trial:true,timeout:3000});
+    if (shotsDir) await computers.screenshot({path:`${shotsDir}/computers-${theme}-${vwLabel}.png`});
+
     // Confirm zero BYOM/OpenRouter/API-key UI anywhere
     const acctText = await page.locator('#assistant-model-panel').textContent();
     assert.ok(!/BYOM|OpenRouter|API key|Save key/i.test(acctText || ''), `BYOM text leaked on Account: ${acctText}`);
@@ -365,6 +387,12 @@ try {
     assert.deepEqual(acctAudit.unnamed, []);
     assert.deepEqual(acctAudit.unlabeled, []);
     assert.deepEqual(acctAudit.smallTargets, []);
+
+    const remove = page.locator('[data-am-remove="112233"]');
+    await remove.press('Enter');
+    await remove.waitFor({state:'detached',timeout:5000});
+    await page.waitForFunction(()=>document.activeElement?.id==='am-pair');
+    assert.equal(await computers.locator('[data-am-remove]').count(),1);
 
     const agyCard = page.locator('[data-am-cli-card="agy"]');
     assert.match(await agyCard.textContent(), /Sign in: agy login/);

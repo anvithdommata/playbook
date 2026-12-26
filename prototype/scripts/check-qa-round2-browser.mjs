@@ -375,6 +375,8 @@ try {
       localStorage.setItem('playbook-theme', 'light');
     });
     const adminPage = await ctx2.newPage();
+    // Drafts normally update over a WebSocket (shared.test.mjs). Block it here so B2-001 covers the 5 s fallback.
+    for (const p of [page, adminPage]) await p.routeWebSocket('**/ws?*', ws => ws.close());
     adminPage.on('pageerror', (e) => pageErrors.push(`saved-ctx2: ${e.message}`));
 
     // Create 2-member saved league

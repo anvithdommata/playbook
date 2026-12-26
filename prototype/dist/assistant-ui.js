@@ -62,6 +62,7 @@ const EFFORT_LABELS={low:'Low',medium:'Medium',high:'High'};
 export const effortLabel=e=>EFFORT_LABELS[e]||String(e||'');
 
 export function cliStatusMeta(cli){
+ if(cli?.disconnected)return {label:'Disconnected',tone:'mut',dot:'is-mut'};
  if(!cli?.installed)return {label:'Not installed',tone:'down',dot:'is-off'};
  if(cli.usable)return {label:'Ready',tone:'up',dot:'is-ready'};
  if(cli.auth==='unauthenticated')return {label:'Sign in required',tone:'amber',dot:'is-warn'};
@@ -320,7 +321,7 @@ export function renderDrawerSwitcher({phase='idle',data=null,busy='',error='',no
 
  // Mode 'none' with nothing usable: render clean Option E "Connect your AI" state (no dead select).
  if(mode==='none'&&!hasAnyUsable){
-  const connectCopy=data.localCliEnabled?CONNECT_AI_LOCAL_COPY:CONNECT_AI_HOSTED_COPY;
+  const connectCopy=data.devices?'Open Account and connect the computer where you signed in to your CLI.':data.localCliEnabled?CONNECT_AI_LOCAL_COPY:CONNECT_AI_HOSTED_COPY;
   const accountLink=data.localCliEnabled?'<div class="asw-connect-actions"><a class="button small" href="#account" data-nav="account">Open Account</a></div>':'';
   return `<section class="asw-bar is-connect" aria-label="Connect your AI" data-asw-connect="${data.localCliEnabled?'local':'hosted'}">
    <div class="asw-head">

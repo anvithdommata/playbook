@@ -20,6 +20,7 @@ import { createNflData } from './nfl-data.mjs';
 import { createLeagueEngine } from './league-engine.mjs';
 import { createLeagueWorkspace } from './league-workspace.mjs';
 import { createAssistant } from './assistant.mjs';
+import { createHelper } from './assistant-helper.mjs';
 import { createCliProviders } from './assistant-cli-providers.mjs';
 import { readFile } from 'node:fs/promises';
 import { randomBytes, randomUUID, createHash, scrypt, timingSafeEqual } from 'node:crypto';
@@ -79,6 +80,8 @@ for (const route of [
   'assistant',
   'assistant/providers/select',
   'assistant/providers/refresh',
+  'assistant/helper/code',
+  'assistant/helper/remove',
   'leagues/join',
   'admin/catalog',
   'admin/model-config',
@@ -184,7 +187,8 @@ export async function createApi(
     assistantOptions = {},
   } = {},
 ) {
-  const isDevPreview = () => Boolean(devPreviewAuth) && process.env.NODE_ENV !== 'production';
+  // The shared preview identity must never own a personal helper.
+  const isDevPreview = () => !helper && Boolean(devPreviewAuth) && process.env.NODE_ENV !== 'production';
   const loopback = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.exec(origin);
   const aliases = new Set(
     loopback ? ['127.0.0.1', 'localhost', '[::1]'].map(host => 'http://' + host + (loopback[1] || '')) : [],
@@ -218,8 +222,9 @@ export async function createApi(
     );
   };
   const nfl = nflData || createNflData(db);
+  const helper = createHelper(db, redis);
   const assistant = createAssistant(db, {
-    readResearch, readTrending: trendingFeed, cliProviders: createCliProviders(),
+    readResearch, readTrending: trendingFeed, cliProviders: helper || createCliProviders(),
     // The model's current forecast when one is imported, otherwise the archived example.
     readSnapshot: async (source) =>
       (source !== 'sleeper' && await nfl.snapshot()) ||
@@ -554,7 +559,7 @@ export async function createApi(
       if (!user && !isDevPreview()) fail(401, 'Sign in to use your account');
       await body(req, route);
       const target = user || await one('SELECT id FROM users WHERE email=?', 'user@local.playbook');
-      if (target) await run('DELETE FROM sessions WHERE user_id=?', target.id);
+      if (target) for (const table of ['sessions', 'helper_devices']) await run(`DELETE FROM ${table} WHERE user_id=?`, target.id);
     } else if (token) await run('DELETE FROM sessions WHERE hash=?', sha(token));
     res.setHeader(
       'Set-Cookie',
@@ -638,8 +643,19 @@ export async function createApi(
     return send(200, await assistant.refreshProviders(user));
   }
 
-  async function askAssistant({ req, route, user, send }) {
-    return send(200, await assistant.answer(user, await body(req, route)));
+  async function manageHelper({ req, route, user, send }) {
+    if (!helper) fail(404, 'Helper disabled.');
+    if (['user@local.playbook', 'admin@local.playbook'].includes(user.email)) fail(403, 'Use your personal account.');
+    const data = await body(req, route);
+    if (route.endsWith('/code')) return send(200, await helper.issue(user));
+    await helper.remove(user, data.id);
+    return send(200, await assistant.providers(user));
+  }
+
+  async function askAssistant({ req, res, route, user, send }) {
+    const controller = new AbortController();
+    res.once?.('close', () => controller.abort());
+    return send(200, await assistant.answer(user, await body(req, route), controller.signal));
   }
 
   async function getProjections({ send }) {
@@ -736,6 +752,8 @@ export async function createApi(
     ['GET /api/assistant/providers', getProviders],
     ['POST /api/assistant/providers/select', selectProvider],
     ['POST /api/assistant/providers/refresh', refreshProviders],
+    ['POST /api/assistant/helper/code', manageHelper],
+    ['POST /api/assistant/helper/remove', manageHelper],
     ['POST /api/assistant', askAssistant],
     ['GET /api/projections', getProjections],
     ['GET /api/forecast', getForecast],
@@ -1091,6 +1109,9 @@ export async function createApi(
     (ticking ??= runTick(jobs).finally(() => {
       ticking = null;
     }));
-  api.attachDrafts = live.attach;
+  api.attachDrafts = server => {
+    const stop = live.attach(server, helper);
+    return () => { helper?.close(); stop(); };
+  };
   return api;
 }

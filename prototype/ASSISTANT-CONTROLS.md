@@ -76,6 +76,12 @@ via `backend/assistant-cli-providers.mjs` (sandboxed, read-only, no external too
 In production (`NODE_ENV=production`), shared Gemini is always unavailable (`available: false`,
 `configured: false`) and local CLI providers stay off unless `PLAYBOOK_LOCAL_CLI_PROVIDERS=true`.
 
+## Connect your own computer
+
+Set `ASSISTANT_HELPER=true` on each server to replace same-PC execution and disable shared Gemini. It defaults to off. Enabling it disables automatic preview sign-in so each person must use a personal account. `ASSISTANT_HELPER_PROVIDERS` is a comma-separated list, defaulting to `claude,codex,agy`. Use `agy` alone until you have written confirmation from Anthropic and OpenAI before offering their CLIs on a public site. Each person uses only their own login on their own computer. Accounts are never shared.
+
+On your computer install Node 22 and run `npm ci --ignore-scripts` in `prototype`. Sign in to your CLI. In Account, open Your AI model and choose Connect a computer. Run the displayed command, enter the private five-minute code, then choose Re-check CLIs. Run the same command to reconnect. Remove a computer to revoke access. The helper stores a site-specific token under `~/.playbook`. Only connect to a site you trust to use your plan. Route WebSocket upgrades for `/helper` over HTTPS and set `REDIS_URL` on every server for multi-server use.
+
 ## Charts
 
 Comparison, projection, lineup and trade-calculator answers include a Bklit bar chart spec

@@ -401,14 +401,15 @@ export function createAssistant(
   }
 
   async function providers(user, c) {
-    const production = isProduction();
+    const production = isProduction() || !!cliProviders?.remote;
     const saved = await preference(user);
     c ??= await getConfig();
     const localCliEnabled = isCliEnabled();
-    const health = localCliEnabled ? await cliProviders.checkAll() : [];
+    const health = localCliEnabled ? await cliProviders.checkAll(user) : [];
     const usedByom = saved?.mode === 'byom' || (!saved && await hasStoredCredential(user));
     return {
       localCliEnabled,
+      ...(cliProviders?.remote && { devices: await cliProviders.list(user) }),
       active: choose(saved, c, health, usedByom, production),
       cliProviders: health,
       langchain: {
@@ -428,12 +429,13 @@ export function createAssistant(
       if (model === undefined) model = CLI_PROVIDERS.find(p => p.id === provider)?.models[0].id;
       if (effort === undefined) effort = 'low';
       const entry = validateCli({ provider, model, effort });
-      const health = await cliProviders.checkAll();
+      const health = await cliProviders.checkAll(user);
+      if (cliProviders.remote && !entry.models.some(m => m.id === model)) fail(400, 'Select a supported model.');
       const found = health.find(p => p.id === provider);
       if (!found?.usable)
         fail(409, found?.hint || `${entry.label} is not available.`, 'PROVIDER_UNAVAILABLE');
     } else {
-      if (isProduction()) fail(403, 'Shared Gemini is disabled in production.');
+      if (isProduction() || cliProviders?.remote) fail(403, 'Shared Gemini is disabled in production.');
       if (effort !== undefined && !['low', 'medium', 'high'].includes(effort))
         fail(400, 'Invalid reasoning effort.');
       provider = model = null;
@@ -493,7 +495,7 @@ export function createAssistant(
             },
     };
   }
-  async function answer(user, payload) {
+  async function answer(user, payload, signal) {
     if (
       typeof payload.question !== 'string' ||
       !payload.question.trim() ||
@@ -602,12 +604,12 @@ export function createAssistant(
           { mode: 'needs_data' },
         );
 
-      const production = isProduction();
+      const production = isProduction() || !!cliProviders?.remote;
       const saved = await preference(user);
       const usedByom = saved?.mode === 'byom' || (!saved && await hasStoredCredential(user));
       const lcOk = !production && Boolean(config.key);
       const needCli = saved?.mode === 'cli' || production || usedByom || !lcOk;
-      const health = isCliEnabled() && needCli ? await cliProviders.checkAll() : [];
+      const health = isCliEnabled() && needCli ? await cliProviders.checkAll(user) : [];
       const active = choose(saved, config, health, usedByom, production);
       const own = active.mode === 'cli';
       if (active.mode === 'cli') {
@@ -878,7 +880,7 @@ export function createAssistant(
       const human = `Evidence JSON:\n${evidence}\n\nQuestion:\n${question}`;
       let response;
       if (active.mode === 'cli')
-        response = await cliProviders.call(active, { system, user: human });
+        response = await cliProviders.call(active, { system, user: human, signal }, user);
       else if (invoke) {
         response = await invoke({ question, evidence, config, system });
       } else {
@@ -981,7 +983,7 @@ export function createAssistant(
       };
     } catch (error) {
       // Server log only, so an unexpected failure is diagnosable; keys are redacted and nothing extra reaches the browser.
-      if (!error.safe) {
+      if (!error.safe && !cliProviders?.remote) {
         const keyText = String(config?.key || '');
         const clean = (s) => (keyText ? String(s).split(keyText).join('[key]') : String(s));
         console.error(
