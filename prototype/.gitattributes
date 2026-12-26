@@ -1,0 +1,6 @@
+Dockerfile text eol=lf
+compose.yaml text eol=lf
+infra/**/*.conf text eol=lf
+infra/**/*.yaml text eol=lf
+infra/**/*.sh text eol=lf
+infra/**/*.tf* text eol=lf

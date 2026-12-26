@@ -1,55 +1,138 @@
+name: playbook-scale
+x-image: &image
+  image: playbook:infra
+  build: .
+  init: true
+  cpus: 1
+  mem_limit: 512m
+  stop_grace_period: 30s
+x-env: &env
+  DATABASE_URL: postgres://playbook:${POSTGRES_PASSWORD:?Set an alphanumeric POSTGRES_PASSWORD in .env.scale}@db:5432/playbook
+  REDIS_URL: redis://redis:6379
+  PG_POOL_MAX: "8"
+  METRICS_PORT: "9091"
+  AUTO_STATS: "false"
+  NODE_ENV: ${NODE_ENV:-development}
+  PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:4180}
+  TRUST_PROXY: "1"
+x-app: &app
+  <<: *image
+  restart: unless-stopped
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+    redis: {condition: service_started}
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173${HEALTH_PATH:-/api/ready}').then(r=>process.exit(+!r.ok))"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
 services:
-  proxy:
-    image: nginx:stable-alpine
-    ports:
-      - "127.0.0.1:4173:80"
-    volumes:
-      - ./infra/nginx.conf:/etc/nginx/nginx.conf:ro
-    depends_on:
-      playbook:
-        condition: service_healthy
-    restart: unless-stopped
   db:
     image: postgres:18-alpine
     environment:
       POSTGRES_DB: playbook
       POSTGRES_USER: playbook
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in prototype/.env (letters and digits)}
-    volumes:
-      - postgres-data:/var/lib/postgresql
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [postgres-data:/var/lib/postgresql]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U playbook"]
       interval: 5s
       retries: 12
     restart: unless-stopped
-  # Runs once per start, before the app, and exits.
-  migrate:
-    build: .
-    command: ["node", "scripts/migrate.mjs"]
-    environment: &database
-      DATABASE_URL: postgres://playbook:${POSTGRES_PASSWORD}@db:5432/playbook
-    depends_on:
-      db:
-        condition: service_healthy
-  playbook:
-    build: .
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-    init: true
-    stop_grace_period: 15s
-    env_file:
-      - path: .env.local
-        required: false
-    environment:
-      <<: *database
-      TRUST_PROXY: "1"
-      NODE_ENV: development
-      HOST: 0.0.0.0
-      PUBLIC_ORIGIN: http://127.0.0.1:4173
-    volumes:
-      - playbook-data:/app/data
+    cpus: 2
+    mem_limit: 1g
+    stop_grace_period: 45s
+  redis:
+    image: redis:8-alpine
+    # BullMQ keys must never be evicted.
+    command: [redis-server, --maxmemory, 256mb, --maxmemory-policy, noeviction, --appendonly, "yes"]
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 5
     restart: unless-stopped
+    cpus: 1
+    mem_limit: 512m
+    stop_grace_period: 30s
+  migrate:
+    <<: *image
+    command: ["node", "scripts/migrate.mjs"]
+    environment: *env
+    healthcheck: {disable: true}
+    depends_on:
+      db: {condition: service_healthy}
+  web:
+    <<: *app
+    deploy: {replicas: 3}
+    environment: {<<: *env, ROLE: web}
+  worker:
+    <<: *app
+    deploy: {replicas: 2}
+    environment: {<<: *env, ROLE: worker}
+  proxy:
+    image: nginx:stable-alpine
+    ports: ["127.0.0.1:4180:8080"]
+    volumes:
+      - ./infra/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/resolver.conf:/etc/nginx/resolver.conf:ro
+    networks:
+      default: {}
+      edge: {ipv4_address: 172.29.188.2}
+    depends_on:
+      web: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080${HEALTH_PATH:-/api/ready}"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 256m
+    stop_grace_period: 30s
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.5.0
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./infra/monitoring:/etc/prometheus:ro
+      - metrics:/prometheus
+    cpus: 1
+    mem_limit: 512m
+    healthcheck:
+      test: [CMD, wget, -qO-, "http://127.0.0.1:9090/-/ready"]
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:12.3.3
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./infra/monitoring/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/monitoring/dashboards:/dashboards:ro
+      - grafana:/var/lib/grafana
+    cpus: 1
+    mem_limit: 512m
+    healthcheck:
+      test: [CMD, wget, -qO-, "http://127.0.0.1:3000/api/health"]
+  cloudflared:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2025.11.1
+    command: [tunnel, --no-autoupdate, run]
+    env_file: .env.tunnel
+    networks:
+      edge: {ipv4_address: 172.29.188.3}
+    cpus: 0.5
+    mem_limit: 128m
+networks:
+  edge:
+    ipam:
+      config: [{subnet: 172.29.188.0/29}]
 volumes:
   postgres-data:
-  playbook-data:
+  redis-data:
+  metrics:
+  grafana:
