@@ -142,15 +142,6 @@ try {
   const pause = await action('/draft-control',{revision:2,action:'pause'});
   assert.equal(pause.status,'PAUSED');
   assert.equal((await action('/draft-control',{revision:3,action:'resume'})).revision,4);
-  const draft = (await call(first,path+'/draft-state')).draft;
-  draft.deadline = 1;
-  await db.run('UPDATE drafts SET state=? WHERE league=?',JSON.stringify(draft),league.id);
-  const auto = message(ws);
-  await a.tick();
-  const last = await auto;
-  assert.equal(last.pick.automatic,true);
-  assert.equal(last.status,'COMPLETE');
-
   if (url) {
     const closed = once(ws,'close');
     if (process.env.TEST_REDIS_MANUAL) {
@@ -160,7 +151,7 @@ try {
       for (const r of clients) r.client.disconnect();
     }
     assert.equal((await closed)[0],1012);
-    assert.equal((await call(second,path+'/draft-state')).draft.revision,5);
+    assert.equal((await call(second,path+'/draft-state')).draft.revision,4);
     console.log('PASS API during outage, ready for Redis restart');
     for (const r of clients) {
       if (!process.env.TEST_REDIS_MANUAL) await r.client.connect();
@@ -168,8 +159,24 @@ try {
     }
     await sleep(250);
     ws = connect();
-    assert.deepEqual(await message(ws),{sync:5});
+    assert.deepEqual(await message(ws),{sync:4});
   }
+  assert.equal((await action('/draft-control',{revision:4,action:'pause'})).revision,5);
+  const undo = await action('/draft-control',{revision:5,action:'undo'});
+  assert.equal(undo.count,0);
+  assert.equal(applyDraftEvent({draft:{revision:5,picks:[pick.pick]}},undo).draft.picks.length,0);
+  await action('/draft-control',{revision:6,action:'resume'});
+  await action('/draft-pick',{revision:7,player:'allen'});
+  const draft = (await call(first,path+'/draft-state')).draft;
+  draft.deadline = 1;
+  await db.run('UPDATE drafts SET state=? WHERE league=?',JSON.stringify(draft),league.id);
+  const auto = message(ws);
+  await a.tick();
+  const last = await auto;
+  assert.equal(last.revision,9);
+  assert.equal(last.pick.automatic,true);
+  assert.equal(last.status,'COMPLETE');
+
   const closed = once(ws,'close');
   servers.at(-1).close();
   assert.equal((await closed)[0],1012);
