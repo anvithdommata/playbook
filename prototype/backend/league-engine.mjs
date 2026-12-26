@@ -1,6 +1,10 @@
-import { specialScore, leagueFormat, leagueLimits } from './league-format.mjs';
+import { specialScore, leagueFormat, formatFromConfig, leagueLimits } from './league-format.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { DRAFT, CLAIM, REPORT, next, draftPhase, onClock } from './lifecycles.mjs';
+
+const gzipAsync = promisify(gzip);
 
 export const PPR = {
   passYards: 0.04,
@@ -14,28 +18,57 @@ export const PPR = {
   fumblesLost: -2,
   twoPoint: 2,
 };
+const PPR_KEYS = Object.keys(PPR);
+const PPR_WEIGHTS = PPR_KEYS.map((k) => PPR[k]);
+const PPR_IS_YARDS = PPR_KEYS.map((k) => k.endsWith('Yards'));
+const SEASON_RULES = {
+  scoring: 'Fixed PPR',
+  weights: PPR,
+  tiebreak: 'Record, points for, fewer points against, stable team ID',
+  playoffTie: 'Higher regular-season seed wins',
+  data: 'Manager-imported completed stat batches; not a live feed',
+};
+function lru(limit) {
+  const map = new Map();
+  return {
+    get(key) {
+      if (!map.has(key)) return undefined;
+      const value = map.get(key);
+      map.delete(key);
+      map.set(key, value);
+      return value;
+    },
+    set(key, value) {
+      if (map.has(key)) map.delete(key);
+      else if (map.size >= limit) map.delete(map.keys().next().value);
+      map.set(key, value);
+    },
+  };
+}
 export function scoreStats(stats, position) {
   if (position === 'K' || position === 'DEF') return specialScore(stats, position);
-  if (
-    !stats ||
-    typeof stats !== 'object' ||
-    Array.isArray(stats) ||
-    Object.keys(PPR).some((k) => !Object.hasOwn(stats, k)) ||
-    Object.keys(stats).some(
-      (k) =>
-        !Object.hasOwn(PPR, k) ||
-        typeof stats[k] !== 'number' ||
-        !Number.isFinite(stats[k]) ||
-        Math.abs(stats[k]) > 10000 ||
-        (!k.endsWith('Yards') && (!Number.isInteger(stats[k]) || stats[k] < 0 || stats[k] > 100)),
-    )
-  )
+  if (!stats || typeof stats !== 'object' || Array.isArray(stats))
     throw Error('Provide every supported numeric stat, including explicit zeroes');
-  return (
-    Math.round(
-      Object.entries(PPR).reduce((sum, [key, weight]) => sum + stats[key] * weight, 0) * 100,
-    ) / 100
-  );
+  let sum = 0;
+  for (let i = 0; i < PPR_KEYS.length; i++) {
+    const k = PPR_KEYS[i];
+    if (!Object.hasOwn(stats, k))
+      throw Error('Provide every supported numeric stat, including explicit zeroes');
+    const v = stats[k];
+    if (
+      typeof v !== 'number' ||
+      !Number.isFinite(v) ||
+      Math.abs(v) > 10000 ||
+      (!PPR_IS_YARDS[i] && (!Number.isInteger(v) || v < 0 || v > 100))
+    )
+      throw Error('Provide every supported numeric stat, including explicit zeroes');
+    sum += v * PPR_WEIGHTS[i];
+  }
+  for (const k in stats) {
+    if (Object.hasOwn(stats, k) && !Object.hasOwn(PPR, k))
+      throw Error('Provide every supported numeric stat, including explicit zeroes');
+  }
+  return Math.round(sum * 100) / 100;
 }
 export function roundRobin(teams, weeks) {
   const ring = [...teams];
@@ -98,9 +131,13 @@ export function createLeagueEngine(db, h) {
   };
   const activeDraft = async (id) => !['NONE', 'COMPLETE'].includes(draftPhase(await getDraft(id)));
   const noDraft = async (id) => {
-    if ((await one('SELECT archived FROM seasons WHERE league=?', id))?.archived)
-      fail(409, 'Archived season rosters are read-only', 'CONFLICT_LOCKED');
-    if (await activeDraft(id))
+    const row = await one(
+      'SELECT (SELECT archived FROM seasons WHERE league=?) AS archived,(SELECT state FROM drafts WHERE league=?) AS draft_state',
+      id,
+      id,
+    );
+    if (row?.archived) fail(409, 'Archived season rosters are read-only', 'CONFLICT_LOCKED');
+    if (row?.draft_state && !['NONE', 'COMPLETE'].includes(draftPhase(JSON.parse(row.draft_state))))
       fail(409, 'Roster transactions are unavailable until the draft is complete');
   };
   /** Saves notices in one statement, skipping owners who turned notifications off. */
@@ -329,53 +366,176 @@ export function createLeagueEngine(db, h) {
       }),
     );
   }
-  async function seasonView(id) {
-    const season = await one('SELECT * FROM seasons WHERE league=?', id);
-    if (!season) return null;
-    const teams = JSON.parse(season.teams);
-    const imports = await all(
-        'SELECT a.week,i.* FROM active_stats a JOIN stat_imports i ON i.id=a.import_id WHERE a.league=?',
-        id,
-      ),
-      scores = new Map();
-    const locks = new Map(
-      (await all('SELECT week,locks_at FROM league_weeks WHERE league=?', id)).map((r) => [
-        r.week,
-        r.locks_at,
-      ]),
-    );
+  // Immutable stat_imports rows are keyed by their UUID; seasonGzipCache also verifies the freshly computed metadata JSON.
+  const statCache = lru(256);
+  const seasonGzipCache = lru(64);
+  const seasonSelectFields = (memberGuard) => `
+      l.settings,f.config AS format_config,
+      s.league AS s_league,s.year,s.weeks,s.teams,s.playoffs,s.archived,
+      CASE WHEN ${memberGuard}s.league IS NOT NULL THEN coalesce((
+        SELECT json_agg(json_build_object('id',i.id,'league',i.league,'week',i.week,'provider',i.provider,'as_of',i.as_of,'version',i.version,'created',i.created))
+        FROM active_stats ac JOIN stat_imports i ON i.id=ac.import_id WHERE ac.league=l.id
+      ),'[]'::json) END AS imports,
+      CASE WHEN ${memberGuard}s.league IS NOT NULL THEN coalesce((
+        SELECT json_agg(json_build_object('week',week,'locks_at',locks_at))
+        FROM league_weeks WHERE league=l.id
+      ),'[]'::json) END AS locks,
+      CASE WHEN ${memberGuard}s.league IS NOT NULL THEN coalesce((
+        SELECT json_agg(json_build_object('week',week,'owner',owner,'player',player))
+        FROM lineups WHERE league=l.id AND slot NOT LIKE 'IR%'
+      ),'[]'::json) END AS lineups,
+      CASE WHEN ${memberGuard}s.league IS NOT NULL THEN coalesce((
+        SELECT json_agg(json_build_object('league',league,'week',week,'home',home,'away',away,'stage',stage) ORDER BY week,home)
+        FROM matchups WHERE league=l.id
+      ),'[]'::json) END AS matchups,
+      CASE WHEN ${memberGuard}s.league IS NOT NULL THEN coalesce((
+        SELECT json_agg(h ORDER BY h.created DESC) FROM (
+          SELECT id,week,provider,version,as_of,created FROM stat_imports WHERE league=l.id ORDER BY created DESC LIMIT 100
+        ) h
+      ),'[]'::json)::text END AS history_json`;
+  const seasonBundleMemberSql = `
+    SELECT ${seasonSelectFields('')}
+    FROM leagues l
+    JOIN members m ON m.league_id=l.id AND m.user_id=?
+    LEFT JOIN league_formats f ON f.league=l.id
+    LEFT JOIN seasons s ON s.league=l.id
+    WHERE l.id=?`;
+  const seasonBundleDirectSql = `
+    SELECT ${seasonSelectFields('')}
+    FROM leagues l
+    LEFT JOIN league_formats f ON f.league=l.id
+    LEFT JOIN seasons s ON s.league=l.id
+    WHERE l.id=?`;
+  const seasonBundleAuthSql = `
+    WITH auth AS (
+      SELECT u.id,s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.hash=? AND s.expires>? AND (s.last_seen IS NULL OR s.last_seen>?)
+    )
+    SELECT a.id AS _uid,a.last_seen AS _last_seen,(m.user_id IS NOT NULL) AS _member,
+      ${seasonSelectFields('m.user_id IS NOT NULL AND ')}
+    FROM auth a
+    LEFT JOIN leagues l ON l.id=?
+    LEFT JOIN members m ON m.league_id=l.id AND m.user_id=a.id
+    LEFT JOIN league_formats f ON f.league=l.id AND m.user_id IS NOT NULL
+    LEFT JOIN seasons s ON s.league=l.id AND m.user_id IS NOT NULL`;
+  const notificationsAuthSql = `
+    WITH auth AS (
+      SELECT u.id,s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.hash=? AND s.expires>? AND (s.last_seen IS NULL OR s.last_seen>?)
+    )
+    SELECT a.id AS _uid,a.last_seen AS _last_seen,
+      json_build_object(
+        'enabled',coalesce((SELECT enabled FROM notification_preferences WHERE owner=a.id),1)<>0,
+        'items',coalesce((
+          SELECT json_agg(json_build_object(
+            'id',n.id,'owner',n.owner,'league',n.league,'kind',n.kind,
+            'detail',n.detail::json,'created',n.created,'seen',n.seen
+          ) ORDER BY n.id DESC) FROM (
+            SELECT id,owner,league,kind,detail,created,seen FROM notifications WHERE owner=a.id ORDER BY id DESC LIMIT 100
+          ) n
+        ),'[]'::json)
+      )::text AS payload
+    FROM auth a`;
+  const claimsAuthSql = `
+    WITH auth AS (
+      SELECT u.id,s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.hash=? AND s.expires>? AND (s.last_seen IS NULL OR s.last_seen>?)
+    )
+    SELECT a.id AS _uid,a.last_seen AS _last_seen,(mem.user_id IS NOT NULL) AS _member,
+      CASE WHEN mem.user_id IS NOT NULL THEN coalesce((
+        SELECT json_agg(c ORDER BY c.created DESC) FROM (
+          SELECT id,player,bid,status,created,drop_player,priority
+          FROM claims WHERE league_id=l.id AND user_id=a.id ORDER BY created DESC
+        ) c
+      ),'[]'::json)::text END AS payload
+    FROM auth a
+    LEFT JOIN leagues l ON l.id=?
+    LEFT JOIN members mem ON mem.league_id=l.id AND mem.user_id=a.id`;
+  const fastLeagueReadRe = /^\/api\/leagues\/([^/]+)\/(season|claims)$/;
+
+  async function loadStatEntries(lockedImports) {
+    const entries = new Map();
+    const missing = [];
+    for (const imp of lockedImports) {
+      const cached = statCache.get(imp.id);
+      if (cached) entries.set(imp.id, cached);
+      else missing.push(imp.id);
+    }
+    if (missing.length) {
+      const rows = await all('SELECT id,rows FROM stat_imports WHERE id=ANY(?::text[])', missing);
+      for (const r of rows) {
+        const stats = JSON.parse(r.rows);
+        const scores = Object.create(null);
+        for (const [player, st] of Object.entries(stats)) {
+          scores[player] = scoreStats(st, index.position(player));
+        }
+        const entry = {
+          scores,
+          statsJson: JSON.stringify(stats),
+          scoresJson: JSON.stringify(scores),
+        };
+        statCache.set(r.id, entry);
+        entries.set(r.id, entry);
+      }
+    }
+    return entries;
+  }
+
+  async function computeSeasonParts(row) {
+    const teams = JSON.parse(row.teams);
+    const imports = row.imports;
+    const locks = new Map();
+    for (const r of row.locks) locks.set(r.week, r.locks_at);
     const lineups = new Map();
-    for (const row of await all(
-      "SELECT week,owner,player FROM lineups WHERE league=? AND slot NOT LIKE 'IR%'",
-      id,
-    )) {
-      const key = row.week + ':' + row.owner;
-      if (!lineups.has(key)) lineups.set(key, []);
-      lineups.get(key).push(row);
+    for (const r of row.lineups) {
+      const key = r.week + ':' + r.owner;
+      let list = lineups.get(key);
+      if (!list) {
+        list = [];
+        lineups.set(key, list);
+      }
+      list.push(r.player);
     }
     const now = Date.now();
-    const completedStats = Object.fromEntries(
-      imports.filter((i) => locks.get(i.week) <= now).map((i) => [i.week, JSON.parse(i.rows)]),
-    );
+    const lockedImports = imports
+      .filter((i) => locks.get(i.week) <= now)
+      .sort((a, b) => a.week - b.week);
+    const entries = await loadStatEntries(lockedImports);
+    const completedScores = new Map();
+    for (const imp of lockedImports) {
+      const entry = entries.get(imp.id);
+      if (entry) completedScores.set(imp.week, entry.scores);
+    }
+    const scores = new Map();
     const score = (week, owner) => {
       const key = week + ':' + owner;
       if (scores.has(key)) return scores.get(key);
-      const rows = completedStats[week],
-        lineup = lineups.get(key) || [];
-      if (!rows) return null;
+      const weekScores = completedScores.get(week);
+      if (!weekScores) return null;
+      const lineup = lineups.get(key);
+      if (!lineup || !lineup.length) {
+        scores.set(key, 0);
+        return 0;
+      }
       // Empty slots score zero; an unknown stat line never silently becomes zero.
-      if (lineup.some((p) => !Object.hasOwn(rows, p.player))) return null;
-      const result =
-        Math.round(
-          lineup.reduce((n, p) => n + scoreStats(rows[p.player], index.position(p.player)), 0) *
-            100,
-        ) / 100;
+      let total = 0;
+      for (let i = 0; i < lineup.length; i++) {
+        const pts = weekScores[lineup[i]];
+        if (pts === undefined) {
+          scores.set(key, null);
+          return null;
+        }
+        total += pts;
+      }
+      const result = Math.round(total * 100) / 100;
       scores.set(key, result);
       return result;
     };
-    const schedule = (await all('SELECT * FROM matchups WHERE league=? ORDER BY week,home', id)).map(
-      (g) => ({ ...g, homeScore: score(g.week, g.home), awayScore: score(g.week, g.away) }),
-    );
+    const schedule = row.matchups.map((g) => ({
+      ...g,
+      homeScore: score(g.week, g.home),
+      awayScore: score(g.week, g.away),
+    }));
     const table = teams.map((owner) => ({
       owner,
       wins: 0,
@@ -384,11 +544,15 @@ export function createLeagueEngine(db, h) {
       pointsFor: 0,
       pointsAgainst: 0,
     }));
-    for (const g of schedule.filter(
-      (g) => g.stage === 'REGULAR' && g.homeScore !== null && g.awayScore !== null,
-    )) {
-      const a = table.find((t) => t.owner === g.home),
-        b = table.find((t) => t.owner === g.away);
+    const byOwner = new Map(table.map((t) => [t.owner, t]));
+    let high = null;
+    for (const g of schedule) {
+      if (g.homeScore === null || g.awayScore === null) continue;
+      if (!high || g.homeScore > high.points) high = { owner: g.home, week: g.week, points: g.homeScore };
+      if (g.awayScore > high.points) high = { owner: g.away, week: g.week, points: g.awayScore };
+      if (g.stage !== 'REGULAR') continue;
+      const a = byOwner.get(g.home),
+        b = byOwner.get(g.away);
       a.pointsFor += g.homeScore;
       a.pointsAgainst += g.awayScore;
       b.pointsFor += g.awayScore;
@@ -410,7 +574,7 @@ export function createLeagueEngine(db, h) {
         a.owner.localeCompare(b.owner),
     );
     const final = schedule.find(
-      (g) => g.stage === 'FINAL' || (season.playoffs === 2 && g.stage === 'PLAYOFF'),
+      (g) => g.stage === 'FINAL' || (row.playoffs === 2 && g.stage === 'PLAYOFF'),
     );
     const champion =
       final && final.homeScore !== null && final.awayScore !== null
@@ -423,50 +587,131 @@ export function createLeagueEngine(db, h) {
             ? final.home
             : final.away
         : null;
-    const played = schedule.filter((g) => g.homeScore !== null && g.awayScore !== null),
-      high =
-        played
-          .flatMap((g) => [
-            { owner: g.home, week: g.week, points: g.homeScore },
-            { owner: g.away, week: g.week, points: g.awayScore },
-          ])
-          .sort((a, b) => b.points - a.points)[0] ?? null;
-    const playerScores = Object.fromEntries(
-      Object.entries(completedStats).map(([week, rows]) => [
-        week,
-        Object.fromEntries(
-          Object.entries(rows).map(([player, stats]) => [
-            player,
-            scoreStats(stats, index.position(player)),
-          ]),
-        ),
-      ]),
-    );
-    const format = await leagueFormat(one, id);
-    return {
-      ...season,
+    const format = formatFromConfig(row.format_config);
+    const base = {
+      league: row.s_league,
+      year: row.year,
+      weeks: row.weeks,
+      teams,
+      playoffs: row.playoffs,
+      archived: row.archived,
       format,
-      limits: await limitsFor(id, format),
-      playerStats: completedStats,
-      playerScores,
+      limits: leagueLimits({ settings: row.settings, format }),
       champion,
       recordBook: { highestTeamScore: high },
-      teams,
       schedule,
       standings: table,
-      imports: imports.map(({ rows, ...i }) => i),
-      history: await all(
-        'SELECT id,week,provider,version,as_of,created FROM stat_imports WHERE league=? ORDER BY created DESC LIMIT 100',
-        id,
-      ),
-      rules: {
-        scoring: 'Fixed PPR',
-        weights: PPR,
-        tiebreak: 'Record, points for, fewer points against, stable team ID',
-        playoffTie: 'Higher regular-season seed wins',
-        data: 'Manager-imported completed stat batches; not a live feed',
-      },
+      imports,
+      rules: SEASON_RULES,
     };
+    return { base, historyJson: row.history_json, lockedImports, entries };
+  }
+
+  async function seasonView(id, { includeStats = true } = {}) {
+    const row = await one(seasonBundleDirectSql, id);
+    if (!row?.s_league) return null;
+    const { base, historyJson, lockedImports, entries } = await computeSeasonParts(row);
+    const playerStats = {};
+    const playerScores = {};
+    if (includeStats) {
+      for (const imp of lockedImports) {
+        const entry = entries.get(imp.id);
+        if (!entry) continue;
+        playerStats[imp.week] = JSON.parse(entry.statsJson);
+        playerScores[imp.week] = { ...entry.scores };
+      }
+    }
+    return { ...base, history: JSON.parse(historyJson), playerStats, playerScores };
+  }
+
+  async function writeSeasonRow(id, row, send) {
+    if (!row.s_league) {
+      send(200, null);
+      return true;
+    }
+    const { base, historyJson, lockedImports, entries } = await computeSeasonParts(row);
+    const restJson = JSON.stringify(base).slice(0, -1) + ',"history":' + historyJson + '}';
+    const cacheKey = id + '|' + lockedImports.map((i) => i.week + ':' + i.id).join(',');
+    if (send.gzip && send.raw) {
+      const cached = seasonGzipCache.get(cacheKey);
+      if (cached && cached.restJson === restJson) {
+        send.raw(200, null, cached.gzipBuf);
+        return true;
+      }
+    }
+    let statsParts = '',
+      scoresParts = '';
+    for (let i = 0; i < lockedImports.length; i++) {
+      const imp = lockedImports[i];
+      const entry = entries.get(imp.id);
+      if (!entry) continue;
+      const prefix = (statsParts ? ',' : '') + '"' + imp.week + '":';
+      statsParts += prefix + entry.statsJson;
+      scoresParts += prefix + entry.scoresJson;
+    }
+    const fullJson =
+      restJson.slice(0, -1) +
+      ',"playerStats":{' +
+      statsParts +
+      '},"playerScores":{' +
+      scoresParts +
+      '}}';
+    if (send.raw) {
+      if (send.gzip && fullJson.length >= 1024) {
+        const gzipBuf = await gzipAsync(fullJson, { level: 4 });
+        seasonGzipCache.set(cacheKey, { restJson, gzipBuf });
+        send.raw(200, fullJson, gzipBuf);
+      } else {
+        send.raw(200, fullJson);
+      }
+    } else {
+      send(200, JSON.parse(fullJson));
+    }
+    return true;
+  }
+
+  async function sendSeason({ id, user, send }) {
+    const row = await one(seasonBundleMemberSql, user.id, id);
+    if (!row) fail(404, 'League not found');
+    return writeSeasonRow(id, row, send);
+  }
+
+  async function fastRead({ route, getSession, send, preview }) {
+    if (route === '/api/notifications') {
+      const s = getSession();
+      const row = await one(notificationsAuthSql, s.hash, s.now, s.idleCutoff);
+      if (!row) {
+        if (!preview) fail(401, 'Sign in to use your account');
+        return false;
+      }
+      await s.touch(row._last_seen);
+      send.raw(200, row.payload);
+      return true;
+    }
+    const match = fastLeagueReadRe.exec(route);
+    if (!match) return false;
+    const id = match[1],
+      action = match[2],
+      s = getSession();
+    if (action === 'claims') {
+      const row = await one(claimsAuthSql, s.hash, s.now, s.idleCutoff, id);
+      if (!row) {
+        if (!preview) fail(401, 'Sign in to use your account');
+        return false;
+      }
+      await s.touch(row._last_seen);
+      if (!row._member) fail(404, 'League not found');
+      send.raw(200, row.payload);
+      return true;
+    }
+    const row = await one(seasonBundleAuthSql, s.hash, s.now, s.idleCutoff, id);
+    if (!row) {
+      if (!preview) fail(401, 'Sign in to use your account');
+      return false;
+    }
+    await s.touch(row._last_seen);
+    if (!row._member) fail(404, 'League not found');
+    return writeSeasonRow(id, row, send);
   }
   async function getDraftState({ id, user, send }) {
     const d = await getDraft(id);
@@ -803,7 +1048,7 @@ export function createLeagueEngine(db, h) {
 
   async function setPlayoffs({ id, user, manager, payload }) {
     manager();
-    const view = await seasonView(id);
+    const view = await seasonView(id, { includeStats: false });
     if (!view || view.playoffs || view.archived)
       fail(
         409,
@@ -830,7 +1075,7 @@ export function createLeagueEngine(db, h) {
 
   async function advancePlayoffs({ id, user, manager }) {
     manager();
-    const v = await seasonView(id);
+    const v = await seasonView(id, { includeStats: false });
     if (!v || v.playoffs !== 4 || v.archived)
       fail(409, 'A four-team playoff is required', v?.archived ? 'CONFLICT_LOCKED' : 'CONFLICT');
     const semis = v.schedule.filter((g) => g.stage === 'PLAYOFF' && g.week === v.weeks + 1);
@@ -861,7 +1106,7 @@ export function createLeagueEngine(db, h) {
 
   async function archiveSeason({ id, user, manager }) {
     manager();
-    const view = await seasonView(id);
+    const view = await seasonView(id, { includeStats: false });
     if (
       await one("SELECT 1 FROM claims WHERE league_id=? AND status='PENDING'", id) ||
       await one('SELECT 1 FROM waiver_runs WHERE league=?', id) ||
@@ -893,27 +1138,27 @@ export function createLeagueEngine(db, h) {
     if (await one('SELECT 1 FROM season_rollovers WHERE previous=?', id))
       fail(409, 'A next-season league already exists');
     const year = integer(payload.year, season.year + 1, 2100),
-      next = randomUUID(),
+      nextId = randomUUID(),
       settings = JSON.parse(league.settings);
     await run(
       'INSERT INTO leagues VALUES(?,?,?,?,?,0)',
-      next,
+      nextId,
       league.name.slice(0, 70) + ' ' + year,
       user.id,
       randomBytes(6).toString('hex'),
       league.settings,
     );
     for (const owner of await members(id))
-      await run('INSERT INTO members VALUES(?,?,?)', next, owner, settings.faab);
+      await run('INSERT INTO members VALUES(?,?,?)', nextId, owner, settings.faab);
     await run(
       'INSERT INTO league_formats(league,config) SELECT ?::text,config FROM league_formats WHERE league=?',
-      next,
+      nextId,
       id,
     );
-    await run('INSERT INTO season_rollovers VALUES(?,?)', id, next);
-    await audit(user.id, 'season.rollover', { league: id, next, year });
-    await notify(await members(id), next, 'season.created', { year });
-    return { result: { ok: true, nextLeague: next } };
+    await run('INSERT INTO season_rollovers VALUES(?,?)', id, nextId);
+    await audit(user.id, 'season.rollover', { league: id, next: nextId, year });
+    await notify(await members(id), nextId, 'season.created', { year });
+    return { result: { ok: true, nextLeague: nextId } };
   }
 
   async function adjustRoster({ id, user, manager, payload }) {
@@ -1017,14 +1262,19 @@ export function createLeagueEngine(db, h) {
   async function handle({ route, method, user, body, url, send }) {
     if (route === '/api/notifications') {
       if (method === 'GET') {
+        const row = await one(
+          `SELECT (SELECT enabled FROM notification_preferences WHERE owner=?) AS enabled,
+            coalesce((
+              SELECT json_agg(n ORDER BY n.id DESC) FROM (
+                SELECT * FROM notifications WHERE owner=? ORDER BY id DESC LIMIT 100
+              ) n
+            ),'[]'::json) AS items`,
+          user.id,
+          user.id,
+        );
         send(200, {
-          enabled:
-            (await one('SELECT enabled FROM notification_preferences WHERE owner=?', user.id))?.enabled !==
-            0,
-          items: (await all(
-            'SELECT * FROM notifications WHERE owner=? ORDER BY id DESC LIMIT 100',
-            user.id,
-          )).map((n) => ({ ...n, detail: JSON.parse(n.detail) })),
+          enabled: row?.enabled !== 0,
+          items: row.items.map((n) => ({ ...n, detail: JSON.parse(n.detail) })),
         });
         return true;
       }
@@ -1068,10 +1318,31 @@ export function createLeagueEngine(db, h) {
       );
     if (!match) return false;
     const id = match[1],
-      action = match[2],
-      league = await one('SELECT * FROM leagues WHERE id=?', id);
-    if (!league || !await one('SELECT 1 FROM members WHERE league_id=? AND user_id=?', id, user.id))
-      fail(404, 'League not found');
+      action = match[2];
+    if (method === 'GET' && action === 'season') return sendSeason({ id, user, send });
+    if (method === 'GET' && action === 'claims') {
+      const row = await one(
+        `SELECT coalesce((
+           SELECT json_agg(c ORDER BY c.created DESC) FROM (
+             SELECT id,player,bid,status,created,drop_player,priority
+             FROM claims WHERE league_id=l.id AND user_id=? ORDER BY created DESC
+           ) c
+         ),'[]'::json) AS rows
+         FROM leagues l JOIN members m ON m.league_id=l.id AND m.user_id=? WHERE l.id=?`,
+        user.id,
+        user.id,
+        id,
+      );
+      if (!row) fail(404, 'League not found');
+      send(200, row.rows);
+      return true;
+    }
+    const league = await one(
+      'SELECT l.* FROM leagues l JOIN members m ON m.league_id=l.id WHERE l.id=? AND m.user_id=?',
+      id,
+      user.id,
+    );
+    if (!league) fail(404, 'League not found');
     const manager = () => {
       if (league.owner_id !== user.id) fail(403, 'League manager access required');
     };
@@ -1094,5 +1365,5 @@ export function createLeagueEngine(db, h) {
     send(response?.status ?? 200, response?.result ?? { ok: true });
     return true;
   }
-  return { handle, tick, noDraft, pendingAllowed, notify, seasonView };
+  return { handle, fastRead, tick, noDraft, pendingAllowed, notify, seasonView };
 }

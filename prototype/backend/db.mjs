@@ -12,15 +12,22 @@ const parsers = { 20: Number, 1700: Number };
 const busyCodes = new Set(['57014', '53300', '57P01', '57P03', 'ECONNREFUSED', 'ECONNRESET']);
 
 const numbered = new Map();
+const preparable = /^\s*(?:SELECT|WITH|INSERT|UPDATE|DELETE)\b/i;
+let nextStmtId = 0;
 /** SQL here is written with `?`; Postgres wants $1, $2... */
-function placeholders(sql) {
-  let text = numbered.get(sql);
-  if (!text) {
+function prepareSql(sql) {
+  let entry = numbered.get(sql);
+  if (!entry) {
     let n = 0;
-    text = sql.replace(/'[^']*'|\?/g, (part) => (part === '?' ? '$' + ++n : part));
-    if (numbered.size < 1000) numbered.set(sql, text);
+    const text = sql.replace(/'[^']*'|\?/g, (part) => (part === '?' ? '$' + ++n : part));
+    if (numbered.size < 500) {
+      entry = { text, name: preparable.test(text) ? 'pb_' + ++nextStmtId : undefined };
+      numbered.set(sql, entry);
+    } else {
+      entry = { text, name: undefined };
+    }
   }
-  return text;
+  return entry;
 }
 
 const positive = (name, fallback) => {
@@ -41,7 +48,8 @@ async function connectServer(connectionString, max) {
   });
   pool.on('error', (error) => console.error('Idle database connection failed:', error.code));
   const wrap = (client) => ({
-    query: (sql, args) => client.query(sql, args),
+    query: (stmt, args) =>
+      client.query(stmt.name ? { name: stmt.name, text: stmt.text, values: args } : { text: stmt.text, values: args }),
     exec: (sql) => client.query(sql),
   });
   return {
@@ -100,8 +108,8 @@ async function connectEmbedded(directory) {
     throw error;
   }
   const wrap = (client) => ({
-    query: async (sql, args) => {
-      const result = await client.query(sql, args);
+    query: async (stmt, args) => {
+      const result = await client.query(stmt.text, args);
       return { rows: result.rows, rowCount: result.affectedRows };
     },
     exec: (sql) => client.exec(sql),
@@ -129,11 +137,11 @@ export async function openDatabase(
     : await connectEmbedded(target === ':memory:' ? undefined : target);
   const active = new AsyncLocalStorage();
   const query = async (sql, args) => {
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === undefined) args[i] = null;
+    }
     try {
-      return await (active.getStore() ?? driver).query(
-        placeholders(sql),
-        args.map((value) => (value === undefined ? null : value)),
-      );
+      return await (active.getStore() ?? driver).query(prepareSql(sql), args);
     } catch (error) {
       throw translate(error);
     }

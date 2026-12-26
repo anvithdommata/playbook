@@ -1,4 +1,4 @@
-import { leagueFormat, leagueLimits } from './league-format.mjs';
+import { leagueFormat, formatFromConfig, formatFieldsJson, leagueLimits } from './league-format.mjs';
 import { randomUUID } from 'node:crypto';
 import { CLAIM, TRADE, next, tradeStatus } from './lifecycles.mjs';
 
@@ -16,9 +16,12 @@ export function createLeagueWorkspace(
   { index, one, all, run, fail, transaction, audit, noDraft, pendingAllowed, notify },
 ) {
   const membership = async (league, user) => {
-    const leagueRow = await one('SELECT * FROM leagues WHERE id=?', league);
-    if (!leagueRow || !await one('SELECT 1 FROM members WHERE league_id=? AND user_id=?', league, user))
-      fail(404, 'League not found');
+    const leagueRow = await one(
+      'SELECT l.*,f.config AS format_config FROM leagues l JOIN members m ON m.league_id=l.id LEFT JOIN league_formats f ON f.league=l.id WHERE l.id=? AND m.user_id=?',
+      league,
+      user,
+    );
+    if (!leagueRow) fail(404, 'League not found');
     return leagueRow;
   };
   const manager = (l, user) => {
@@ -71,8 +74,124 @@ export function createLeagueWorkspace(
   }
   const validOwner = (value) =>
     typeof value === 'string' && value.trim() && value !== 'league-worker' ? value : null;
-  async function getWorkspace({ league, user, format, limits, url, send }) {
-    const week = weekNumber(url.searchParams.get('week') || 1);
+  const workspaceFieldsSql = `
+        CASE WHEN sc._member THEN (SELECT locks_at FROM league_weeks WHERE league=sc.league_id AND week=?) END AS lock,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(mv ORDER BY mv.id DESC) FROM (
+            SELECT a.id,a.actor,a.action,a.detail,a.created,
+              t.sender,t.recipient,t.give_players,t.take_players
+            FROM audit a LEFT JOIN trades t ON a.action='trade.accept'
+              AND t.league=a.league AND t.id=CASE WHEN a.detail IS JSON THEN a.detail::jsonb->>'id' END
+            WHERE a.league=sc.league_id AND a.action IN ('roster.drop','roster.correction','trade.accept','draft.pick')
+            ORDER BY a.id DESC LIMIT 200
+          ) mv
+        ),'[]'::json) END AS audit_movements,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(wc ORDER BY wc.created DESC) FROM (
+            SELECT id,user_id,player,bid,drop_player,created
+            FROM claims WHERE league_id=sc.league_id AND status='WON'
+            ORDER BY created DESC LIMIT 200
+          ) wc
+        ),'[]'::json) END AS claim_movements,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(json_build_object('user_id',user_id,'faab',faab) ORDER BY user_id)
+          FROM members WHERE league_id=sc.league_id
+        ),'[]'::json) END AS members,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(json_build_object('user_id',user_id,'player',player) ORDER BY player)
+          FROM ownership WHERE league_id=sc.league_id
+        ),'[]'::json) END AS ownership,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(json_build_object('owner',owner,'player',player,'slot',slot)) FROM week_lineups
+        ),'[]'::json)::text END AS team_lineups_json,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(json_build_object('player',player,'slot',slot)) FROM week_lineups WHERE owner=sc._uid
+        ),'[]'::json)::text END AS lineup_json,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(blocked) FROM blocked_members WHERE league=sc.league_id AND owner=sc._uid
+        ),'[]'::json)::text END AS blocked_json,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(json_build_object('week',week,'player',player,'reason',reason,'actor',actor,'created',created,'officialInjuryValidation',false))
+          FROM reserve_authorizations WHERE league=sc.league_id AND week=?
+        ),'[]'::json)::text END AS reserve_auth_json,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(json_build_object(
+            'id',tr.id,'league',tr.league,'sender',tr.sender,'recipient',tr.recipient,
+            'give_players',tr.give_players::json,'take_players',tr.take_players::json,
+            'status',CASE WHEN tr.status='PENDING' AND tr.expires<=? THEN 'EXPIRED' ELSE tr.status END,
+            'expires',tr.expires,'created',tr.created
+          ) ORDER BY tr.created DESC) FROM (
+            SELECT * FROM trades WHERE league=sc.league_id AND (sender=sc._uid OR recipient=sc._uid)
+            ORDER BY created DESC LIMIT 100
+          ) tr
+        ),'[]'::json)::text END AS trades_json,
+        CASE WHEN sc._member THEN coalesce((
+          SELECT json_agg(json_build_object('action',act.action,'created',act.created,'reason',act.reason) ORDER BY act.id DESC) FROM (
+            SELECT id,action,created,CASE WHEN detail IS JSON THEN detail::jsonb->>'reason' END AS reason
+            FROM audit WHERE league=sc.league_id ORDER BY id DESC LIMIT 30
+          ) act
+        ),'[]'::json)::text END AS activity_json`;
+  const workspaceAuthSql = `
+    WITH auth AS (
+      SELECT u.id,s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.hash=? AND s.expires>? AND (s.last_seen IS NULL OR s.last_seen>?)
+    ),
+    scope AS (
+      SELECT a.id AS _uid,a.last_seen AS _last_seen,(m.user_id IS NOT NULL) AS _member,
+        l.id AS league_id,l.settings,f.config AS format_config
+      FROM auth a
+      LEFT JOIN leagues l ON l.id=?
+      LEFT JOIN members m ON m.league_id=l.id AND m.user_id=a.id
+      LEFT JOIN league_formats f ON f.league=l.id AND m.user_id IS NOT NULL
+    ),
+    week_lineups AS (
+      SELECT owner,player,slot FROM lineups
+      WHERE league=(SELECT league_id FROM scope WHERE _member) AND week=?
+    )
+    SELECT sc._uid,sc._last_seen,sc._member,sc.settings,sc.format_config,
+      ${workspaceFieldsSql}
+    FROM scope sc`;
+  const workspaceMemberSql = `
+    WITH scope AS (
+      SELECT m.user_id AS _uid,true AS _member,
+        l.id AS league_id,l.settings,f.config AS format_config
+      FROM leagues l
+      JOIN members m ON m.league_id=l.id AND m.user_id=?
+      LEFT JOIN league_formats f ON f.league=l.id
+      WHERE l.id=?
+    ),
+    week_lineups AS (
+      SELECT owner,player,slot FROM lineups
+      WHERE league=(SELECT league_id FROM scope) AND week=?
+    )
+    SELECT sc._uid,sc._member,sc.settings,sc.format_config,
+      ${workspaceFieldsSql}
+    FROM scope sc`;
+  const messagesAuthSql = `
+    WITH auth AS (
+      SELECT u.id,s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.hash=? AND s.expires>? AND (s.last_seen IS NULL OR s.last_seen>?)
+    )
+    SELECT a.id AS _uid,a.last_seen AS _last_seen,(mem.user_id IS NOT NULL) AS _member,
+      CASE WHEN mem.user_id IS NOT NULL THEN coalesce((
+        SELECT json_agg(json_build_object(
+          'id',msg.id,'author',msg.author,
+          'body',CASE WHEN msg.deleted<>0 THEN '[Message removed]' ELSE msg.body END,
+          'created',msg.created,'deleted',msg.deleted,'mine',msg.author=a.id
+        ) ORDER BY msg.id ASC) FROM (
+          SELECT id,author,body,created,deleted
+          FROM league_messages m
+          WHERE m.league=l.id AND m.id<?
+            AND NOT EXISTS(SELECT 1 FROM blocked_members b WHERE b.league=l.id AND b.owner=a.id AND b.blocked=m.author)
+          ORDER BY m.id DESC LIMIT 50
+        ) msg
+      ),'[]'::json)::text END AS payload
+    FROM auth a
+    LEFT JOIN leagues l ON l.id=?
+    LEFT JOIN members mem ON mem.league_id=l.id AND mem.user_id=a.id`;
+  const fastWorkspaceReadRe = /^\/api\/leagues\/([^/]+)\/(workspace|messages)$/;
+
+  async function writeWorkspaceData(league, userId, week, data, send) {
     let draftPicks;
     async function legacyPickOwner(player) {
       if (!player) return null;
@@ -88,15 +207,7 @@ export function createLeagueWorkspace(
       return matches.length === 1 ? matches[0].owner : null;
     }
     const movements = [];
-    for (const row of await all(
-      `SELECT a.id,a.actor,a.action,a.detail,a.created,
-     t.sender,t.recipient,t.give_players,t.take_players
-    FROM audit a LEFT JOIN trades t ON a.action='trade.accept'
-     AND t.league=a.league AND t.id=CASE WHEN a.detail IS JSON THEN a.detail::jsonb->>'id' END
-    WHERE a.league=? AND a.action IN ('roster.drop','roster.correction','trade.accept','draft.pick')
-    ORDER BY a.id DESC LIMIT 200`,
-      league,
-    )) {
+    for (const row of data.audit_movements) {
       const detail = parseRecord(row.detail);
       const owner = validOwner(detail.owner);
       const player = typeof detail.player === 'string' && detail.player ? detail.player : null;
@@ -124,10 +235,7 @@ export function createLeagueWorkspace(
         });
       movements.push(movement);
     }
-    for (const c of await all(
-      "SELECT id,user_id,player,bid,drop_player,created FROM claims WHERE league_id=? AND status='WON' ORDER BY created DESC LIMIT 200",
-      league,
-    ))
+    for (const c of data.claim_movements)
       movements.push({
         id: 'claim-' + c.id,
         type: 'waiver.award',
@@ -139,87 +247,136 @@ export function createLeagueWorkspace(
       });
     movements.sort((a, b) => b.created - a.created);
 
-    const members = (await all(
-      'SELECT user_id,faab FROM members WHERE league_id=? ORDER BY user_id',
-      league,
-    )).map((m, i) => ({ id: m.user_id, label: `Team ${i + 1}`, faab: m.faab, roster: [] }));
+    const members = data.members.map((m, i) => ({
+      id: m.user_id,
+      label: `Team ${i + 1}`,
+      faab: m.faab,
+      roster: [],
+    }));
     const byOwner = new Map(members.map((m) => [m.id, m.roster]));
-    for (const row of await all(
-      'SELECT user_id,player FROM ownership WHERE league_id=? ORDER BY player',
-      league,
-    )) {
+    for (const row of data.ownership) {
       byOwner.get(row.user_id)?.push(row.player);
     }
-    send(200, {
+    const format = formatFromConfig(data.format_config);
+    const limits = leagueLimits({ settings: data.settings, format });
+    const headJson = JSON.stringify({
       movements: movements.slice(0, 200),
-      teamLineups: await all(
-        'SELECT owner,player,slot FROM lineups WHERE league=? AND week=?',
-        league,
-        week,
-      ),
-      blocked: (await all(
-        'SELECT blocked FROM blocked_members WHERE league=? AND owner=?',
-        league,
-        user.id,
-      )).map((r) => r.blocked),
       week,
-      ...format,
       limits,
-      reserveAuthorizations: (await all(
-        'SELECT week,player,reason,actor,created FROM reserve_authorizations WHERE league=? AND week=?',
-        league,
-        week,
-      )).map((r) => ({ ...r, officialInjuryValidation: false })),
-      catalog: index.all(),
       members,
-      roster: byOwner.get(user.id),
-      lineup: await all(
-        'SELECT player,slot FROM lineups WHERE league=? AND owner=? AND week=?',
-        league,
-        user.id,
-        week,
-      ),
-      lock:
-        (await one('SELECT locks_at FROM league_weeks WHERE league=? AND week=?', league, week))
-          ?.locks_at ?? null,
-      trades: (await all(
-        'SELECT * FROM trades WHERE league=? AND (sender=? OR recipient=?) ORDER BY created DESC LIMIT 100',
-        league,
-        user.id,
-        user.id,
-      )).map((t) => ({
-        ...t,
-        give_players: JSON.parse(t.give_players),
-        take_players: JSON.parse(t.take_players),
-        status: tradeStatus(t),
-      })),
-      activity: await all(
-        "SELECT action,created,CASE WHEN detail IS JSON THEN detail::jsonb->>'reason' END AS reason FROM audit WHERE league=? ORDER BY id DESC LIMIT 30",
-        league,
-      ),
+      roster: byOwner.get(userId),
+      lock: data.lock ?? null,
     });
+    const fullJson =
+      headJson.slice(0, -1) +
+      ',' +
+      formatFieldsJson(data.format_config, format) +
+      ',"teamLineups":' +
+      data.team_lineups_json +
+      ',"lineup":' +
+      data.lineup_json +
+      ',"blocked":' +
+      data.blocked_json +
+      ',"reserveAuthorizations":' +
+      data.reserve_auth_json +
+      ',"trades":' +
+      data.trades_json +
+      ',"activity":' +
+      data.activity_json +
+      ',"catalog":' +
+      index.json() +
+      '}';
+    if (send.raw) send.raw(200, fullJson);
+    else send(200, JSON.parse(fullJson));
     return true;
   }
 
+  async function getWorkspace({ league, user, url, send }) {
+    const rawWeek = url.searchParams.get('week') || 1;
+    const parsedWeek = Number(rawWeek);
+    if (!Number.isInteger(parsedWeek) || parsedWeek < 1 || parsedWeek > 18) {
+      await membership(league, user.id);
+      weekNumber(rawWeek);
+    }
+    const week = parsedWeek;
+    const data = await one(workspaceMemberSql, user.id, league, week, week, week, Date.now());
+    if (!data) fail(404, 'League not found');
+    return writeWorkspaceData(league, user.id, week, data, send);
+  }
+
   async function listMessages({ league, user, url, send }) {
-    const before = Number(url.searchParams.get('before') || Number.MAX_SAFE_INTEGER);
-    if (!Number.isSafeInteger(before) || before < 1) fail(400, 'Invalid message cursor');
-    const rows = (await all(
-      'SELECT id,author,body,created,deleted FROM league_messages WHERE league=? AND id<? AND author NOT IN (SELECT blocked FROM blocked_members WHERE league=? AND owner=?) ORDER BY id DESC LIMIT 50',
-      league,
+    const rawBefore = url.searchParams.get('before') || Number.MAX_SAFE_INTEGER;
+    const before = Number(rawBefore);
+    if (!Number.isSafeInteger(before) || before < 1) {
+      await membership(league, user.id);
+      fail(400, 'Invalid message cursor');
+    }
+    const data = await one(
+      `SELECT coalesce((
+         SELECT json_agg(json_build_object(
+           'id',msg.id,'author',msg.author,
+           'body',CASE WHEN msg.deleted<>0 THEN '[Message removed]' ELSE msg.body END,
+           'created',msg.created,'deleted',msg.deleted,'mine',msg.author=mem.user_id
+         ) ORDER BY msg.id ASC) FROM (
+           SELECT id,author,body,created,deleted
+           FROM league_messages m
+           WHERE m.league=l.id AND m.id<?
+             AND NOT EXISTS(SELECT 1 FROM blocked_members b WHERE b.league=l.id AND b.owner=? AND b.blocked=m.author)
+           ORDER BY m.id DESC LIMIT 50
+         ) msg
+       ),'[]'::json)::text AS payload
+       FROM leagues l JOIN members mem ON mem.league_id=l.id AND mem.user_id=? WHERE l.id=?`,
       before,
-      league,
       user.id,
-    )).reverse();
-    send(
-      200,
-      rows.map((r) => ({
-        ...r,
-        body: r.deleted ? '[Message removed]' : r.body,
-        mine: r.author === user.id,
-      })),
+      user.id,
+      league,
     );
+    if (!data) fail(404, 'League not found');
+    if (send.raw) send.raw(200, data.payload);
+    else send(200, JSON.parse(data.payload));
     return true;
+  }
+
+  async function fastRead({ route, url, getSession, send, preview }) {
+    const match = fastWorkspaceReadRe.exec(route);
+    if (!match) return false;
+    const league = match[1],
+      action = match[2];
+    if (action === 'messages') {
+      const before = Number(url.searchParams.get('before') || Number.MAX_SAFE_INTEGER);
+      if (!Number.isSafeInteger(before) || before < 1) return false;
+      const s = getSession();
+      const row = await one(messagesAuthSql, s.hash, s.now, s.idleCutoff, before, league);
+      if (!row) {
+        if (!preview) fail(401, 'Sign in to use your account');
+        return false;
+      }
+      await s.touch(row._last_seen);
+      if (!row._member) fail(404, 'League not found');
+      send.raw(200, row.payload);
+      return true;
+    }
+    const week = Number(url.searchParams.get('week') || 1);
+    if (!Number.isInteger(week) || week < 1 || week > 18) return false;
+    const s = getSession();
+    const row = await one(
+      workspaceAuthSql,
+      s.hash,
+      s.now,
+      s.idleCutoff,
+      league,
+      week,
+      week,
+      week,
+      s.now,
+    );
+    if (!row) {
+      if (!preview) fail(401, 'Sign in to use your account');
+      return false;
+    }
+    await s.touch(row._last_seen);
+    if (!row._member) fail(404, 'League not found');
+    return writeWorkspaceData(league, row._uid, week, row, send);
   }
 
   const readActions = new Map([
@@ -314,22 +471,36 @@ export function createLeagueWorkspace(
 
   async function saveLineup({ league, user, payload }) {
     const week = weekNumber(payload.week);
-    await unlocked(league, week);
-    const existing = await all(
-      'SELECT player,slot FROM lineups WHERE league=? AND owner=? AND week=? ORDER BY player',
+    const state = await one(
+      `SELECT (SELECT locks_at FROM league_weeks WHERE league=? AND week=?) AS locks_at,
+        (SELECT config FROM league_formats WHERE league=?) AS format_config,
+        coalesce((
+          SELECT json_agg(json_build_object('player',player,'slot',slot) ORDER BY player)
+          FROM lineups WHERE league=? AND owner=? AND week=?
+        ),'[]'::json) AS existing,
+        coalesce((
+          SELECT json_agg(player) FROM ownership WHERE league_id=? AND user_id=?
+        ),'[]'::json) AS owned`,
+      league,
+      week,
+      league,
       league,
       user.id,
       week,
+      league,
+      user.id,
     );
+    if (!state?.locks_at) fail(409, 'Manager must set an explicit week lock before saving lineups');
+    if (state.locks_at <= Date.now()) fail(409, 'This week is locked', 'CONFLICT_LOCKED');
     if (
       payload.expected !== undefined &&
-      JSON.stringify(existing) !== JSON.stringify(payload.expected)
+      JSON.stringify(state.existing) !== JSON.stringify(payload.expected)
     )
       fail(409, 'Lineup changed in another session. Refresh before saving');
-    const { slots } = await leagueFormat(one, league);
+    const { slots } = formatFromConfig(state.format_config);
     if (!Array.isArray(payload.lineup) || payload.lineup.length > Object.keys(slots).length)
       fail(400, 'Invalid lineup');
-    const owned = await roster(league, user.id),
+    const owned = new Set(state.owned),
       seenPlayers = new Set(),
       seenSlots = new Set();
     for (const p of payload.lineup) {
@@ -337,7 +508,7 @@ export function createLeagueWorkspace(
         !p ||
         typeof p.player !== 'string' ||
         typeof p.slot !== 'string' ||
-        !owned.includes(p.player) ||
+        !owned.has(p.player) ||
         !Object.hasOwn(slots, p.slot) ||
         !slots[p.slot]?.includes(index.position(p.player)) ||
         seenPlayers.has(p.player) ||
@@ -361,8 +532,16 @@ export function createLeagueWorkspace(
       seenSlots.add(p.slot);
     }
     await run('DELETE FROM lineups WHERE league=? AND owner=? AND week=?', league, user.id, week);
-    for (const p of payload.lineup)
-      await run('INSERT INTO lineups VALUES(?,?,?,?,?)', league, user.id, week, p.player, p.slot);
+    if (payload.lineup.length) {
+      await run(
+        'INSERT INTO lineups(league,owner,week,player,slot) SELECT ?::text,?::text,?::bigint,n.player,n.slot FROM unnest(?::text[],?::text[]) AS n(player,slot)',
+        league,
+        user.id,
+        week,
+        payload.lineup.map((p) => p.player),
+        payload.lineup.map((p) => p.slot),
+      );
+    }
     await audit(user.id, 'lineup.save', { league, week });
   }
 
@@ -575,7 +754,7 @@ export function createLeagueWorkspace(
     ['trade-action', actOnTrade],
   ]);
 
-  return async ({ route, method, user, body, url, send }) => {
+  const handle = async ({ route, method, user, body, url, send }) => {
     if (route === '/api/watchlist') {
       if (method === 'GET')
         return (
@@ -609,9 +788,11 @@ export function createLeagueWorkspace(
       );
     if (!match) return false;
     const league = match[1],
-      action = match[2],
-      leagueRow = await membership(league, user.id);
-    const format = await leagueFormat(one, league);
+      action = match[2];
+    const read = readActions.get(action);
+    if (method === 'GET' && read) return read({ league, user, url, send });
+    const leagueRow = await membership(league, user.id);
+    const format = formatFromConfig(leagueRow.format_config);
     const limits = leagueLimits({ ...leagueRow, format });
     if (action === 'player-comments') {
       const payload = method === 'POST' ? await body() : null,
@@ -642,9 +823,6 @@ export function createLeagueWorkspace(
       );
       return true;
     }
-    const read = readActions.get(action);
-    if (method === 'GET' && read)
-      return read({ league, user, format, limits, url, send, leagueRow });
     if (method !== 'POST') fail(405, 'Method not allowed');
     const payload = await body(),
       now = Date.now();
@@ -681,4 +859,6 @@ export function createLeagueWorkspace(
     send(200, { ok: true });
     return true;
   };
+  handle.fastRead = fastRead;
+  return handle;
 }

@@ -20,6 +20,8 @@ import { createCliProviders } from './assistant-cli-providers.mjs';
 import { readFile } from 'node:fs/promises';
 import { randomBytes, randomUUID, createHash, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { gzip, constants as zlibConstants } from 'node:zlib';
+const gzipAsync = promisify(gzip);
 const statusCodes = {
   400: 'VALIDATION',
   401: 'AUTH_REQUIRED',
@@ -87,46 +89,57 @@ for (const route of [
   methods.set('/api/' + route, 'GET, POST');
 }
 const playerResearchRoute = /^\/api\/players\/([a-zA-Z0-9_-]{1,64})\/research$/;
+const leagueActionRoute = /^\/api\/leagues\/[^/]+\/([^/]+)$/;
+const cookieSessionRe = /(?:^|;\s*)pb_session=([a-f0-9]+)/;
+const leagueGetActions = new Set(['draft-state', 'season', 'season-export', 'reports', 'workspace']);
+const leagueGetPostActions = new Set(['claims', 'waiver-deadline', 'player-comments', 'messages']);
+const leaguePostActions = new Set([
+  'draft-start',
+  'draft-pick',
+  'draft-control',
+  'draft-queue',
+  'season-create',
+  'stat-import',
+  'stat-activate',
+  'playoffs',
+  'playoff-advance',
+  'season-archive',
+  'season-rollover',
+  'roster-adjust',
+  'resolve',
+  'message-report',
+  'report-resolve',
+  'block-member',
+  'lineup',
+  'week-lock',
+  'drop',
+  'message-delete',
+  'trades',
+  'trade-action',
+  'claim-cancel',
+  'claim-edit',
+  'roster-format',
+  'reserve-authorize',
+]);
+const noSessionRoutes = new Set([
+  'GET /api/trending',
+  'GET /api/football/public',
+  'POST /api/auth/register',
+  'POST /api/auth/login',
+  'POST /api/auth/logout',
+  'POST /api/auth/request-verification',
+  'POST /api/auth/verify-email',
+  'POST /api/auth/request-reset',
+  'POST /api/auth/reset-password',
+]);
 function allowedMethods(route, preview) {
   if (preview && route === '/api/auth/dev-switch') return 'POST';
   if (playerResearchRoute.test(route)) return 'GET';
-  const action = /^\/api\/leagues\/[^/]+\/([^/]+)$/.exec(route)?.[1];
+  const action = leagueActionRoute.exec(route)?.[1];
   if (action) {
-    if (['draft-state', 'season', 'season-export', 'reports', 'workspace'].includes(action))
-      return 'GET';
-    if (['claims', 'waiver-deadline', 'player-comments', 'messages'].includes(action))
-      return 'GET, POST';
-    if (
-      [
-        'draft-start',
-        'draft-pick',
-        'draft-control',
-        'draft-queue',
-        'season-create',
-        'stat-import',
-        'stat-activate',
-        'playoffs',
-        'playoff-advance',
-        'season-archive',
-        'season-rollover',
-        'roster-adjust',
-        'resolve',
-        'message-report',
-        'report-resolve',
-        'block-member',
-        'lineup',
-        'week-lock',
-        'drop',
-        'message-delete',
-        'trades',
-        'trade-action',
-        'claim-cancel',
-        'claim-edit',
-        'roster-format',
-        'reserve-authorize',
-      ].includes(action)
-    )
-      return 'POST';
+    if (leagueGetActions.has(action)) return 'GET';
+    if (leagueGetPostActions.has(action)) return 'GET, POST';
+    if (leaguePostActions.has(action)) return 'POST';
   }
   return methods.get(route);
 }
@@ -141,8 +154,11 @@ export async function checkPassword(password, encoded) {
   const actual = Buffer.from(await derive(password, salt, 64));
   return timingSafeEqual(actual, Buffer.from(hash, 'hex'));
 }
-function clientNetwork(ip) {
-  if (isIP(ip) !== 6) return ip;
+function clientNetwork(ip, family = isIP(ip)) {
+  if (family !== 6) return ip;
+  if (ip.length > 7 && ip.slice(0, 7).toLowerCase() === '::ffff:' && isIP(ip.slice(7)) === 4) {
+    return ip.slice(7);
+  }
   const [left, right] = new URL('http://[' + ip.split('%')[0] + ']/').hostname
     .slice(1, -1)
     .split('::');
@@ -161,6 +177,7 @@ export async function createApi(
   db,
   {
     bucketCap = 50000,
+    maxInFlight = Number(process.env.MAX_IN_FLIGHT || 128),
     origin = 'http://127.0.0.1:4173',
     allowLoopbackOrigins = !process.env.PUBLIC_ORIGIN,
     secure = false,
@@ -212,12 +229,14 @@ export async function createApi(
   });
   const idleMs = Number(process.env.SESSION_IDLE_MS || 7200000);
   if (!Number.isSafeInteger(idleMs) || idleMs <= 0) throw Error('Invalid SESSION_IDLE_MS');
-  let nextPurge = 0;
+  if (!Number.isSafeInteger(maxInFlight) || maxInFlight < 1) throw Error('Invalid MAX_IN_FLIGHT');
+  let nextPurge = 0,
+    inFlight = 0;
   async function sessionUser(token, now) {
     if (!token) return null;
     const hash = sha(token);
     const user = await one(
-      `SELECT u.*,s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id
+      `SELECT u.id,u.email,u.role,u.verified,s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id
    WHERE s.hash=? AND s.expires>? AND (s.last_seen IS NULL OR s.last_seen>?)`,
       hash,
       now,
@@ -235,13 +254,15 @@ export async function createApi(
     const forwarded = trustProxy
       ? (req.headers['x-real-ip'] ?? req.headers['x-forwarded-for']?.split(',').at(-1))?.trim()
       : undefined;
-    const ip = isIP(forwarded) ? forwarded : req.socket.remoteAddress;
-    if (!isIP(ip)) fail(429, 'Too many requests. Try again shortly.');
+    const forwardedFamily = forwarded ? isIP(forwarded) : 0;
+    const ip = forwardedFamily ? forwarded : req.socket.remoteAddress;
+    const family = forwardedFamily || isIP(ip);
+    if (!family) fail(429, 'Too many requests. Try again shortly.');
     const safeAuthRead =
       ['GET', 'HEAD'].includes(req.method) &&
       (route === '/api/auth/me' || route === '/api/auth/mfa/status');
     const auth = route.startsWith('/api/auth/') && !safeAuthRead;
-    const key = clientNetwork(ip) + (auth ? ':auth' : ':api');
+    const key = clientNetwork(ip, family) + (auth ? ':auth' : ':api');
     if (now >= nextPrune || (!buckets.has(key) && buckets.size >= bucketCap)) {
       // Fixed windows expire in insertion order.
       for (const [id, bucket] of buckets) {
@@ -465,9 +486,27 @@ export async function createApi(
     return getAccount({ user: account, send });
   }
 
+  const listLeaguesAuthSql = `
+    WITH auth AS (
+      SELECT u.id,s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.hash=? AND s.expires>? AND (s.last_seen IS NULL OR s.last_seen>?)
+    )
+    SELECT a.id AS _uid,a.last_seen AS _last_seen,
+      coalesce((
+        SELECT json_agg(
+          CASE WHEN l.owner_id=a.id
+            THEN json_build_object('id',l.id,'name',l.name,'owner_id',l.owner_id,'code',l.code,'settings',l.settings::json,'simulation',l.simulation,'faab',m.faab,'manager',true)
+            ELSE json_build_object('id',l.id,'name',l.name,'owner_id',l.owner_id,'settings',l.settings::json,'simulation',l.simulation,'faab',m.faab,'manager',false)
+          END
+        )
+        FROM leagues l JOIN members m ON m.league_id=l.id WHERE m.user_id=a.id
+      ),'[]'::json)::text AS payload
+    FROM auth a`;
+  const signedOutAccountJson = JSON.stringify({ user: null, emailDelivery: identity.emailDelivery });
   function getAccount({ user, send }) {
     if (isDevPreview())
       return send(200, { user: safeUser(user), emailDelivery: identity.emailDelivery, devPreviewAuth: true });
+    if (!user) return send.raw(200, signedOutAccountJson);
     return send(200, { user: safeUser(user), emailDelivery: identity.emailDelivery });
   }
 
@@ -826,63 +865,104 @@ export async function createApi(
   ]);
 
   const api = async function (req, res, url) {
-    const send = (code, value) => {
-      if (res.destroyed || res.writableEnded) return;
+    const acceptEncoding = req.headers['accept-encoding'];
+    const canGzip =
+      typeof acceptEncoding === 'string' &&
+      /gzip/i.test(acceptEncoding) &&
+      !/\bgzip\s*;\s*q\s*=\s*0(?:\.0+)?(?:\s*,|\s*$)/i.test(acceptEncoding);
+    let sent = false;
+    let pendingSend = null;
+    let counted = false;
+    const writePayload = (code, payload, precompressed) => {
+      if (sent || res.destroyed || res.writableEnded) return;
+      sent = true;
       const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
-      const payload = JSON.stringify(value);
       if (code === 413) {
         headers.Connection = 'close';
         headers['Content-Length'] = Buffer.byteLength(payload);
+        res.writeHead(code, headers);
+        const socket = req.socket || res.socket;
+        const close = () => {
+          req.pause?.();
+          if (!socket || socket.destroyed) return;
+          socket.end?.();
+          const timeout = setTimeout(() => socket.destroy?.(), 500).unref();
+          socket.once?.('close', () => clearTimeout(timeout));
+        };
+        if (!res.write || req.complete) return res.end(payload, close);
+        // Node destroys Connection: close sockets on finish. Flush the complete response
+        // now and briefly discard in-flight bytes to avoid a TCP reset on Windows.
+        let done = false;
+        function finish() {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          req.off?.('end', finish);
+          req.off?.('aborted', finish);
+          req.off?.('close', finish);
+          req.off?.('error', finish);
+          res.off?.('close', finish);
+          res.off?.('error', finish);
+          if (socket && !socket.destroyed) req.once?.('error', () => {});
+          if (res.destroyed || res.writableEnded) close();
+          else res.end(close);
+        }
+        try {
+          res.write(payload);
+        } catch {
+          return close();
+        }
+        const timer = setTimeout(finish, 250).unref();
+        req.once?.('end', finish);
+        req.once?.('aborted', finish);
+        req.once?.('close', finish);
+        req.once?.('error', finish);
+        res.once?.('close', finish);
+        res.once?.('error', finish);
+        req.resume?.();
+        return;
       }
+      if (canGzip && precompressed) {
+        headers['Content-Encoding'] = 'gzip';
+        headers.Vary = 'Accept-Encoding';
+        headers['Content-Length'] = precompressed.length;
+        res.writeHead(code, headers);
+        res.end(precompressed);
+        return;
+      }
+      if (canGzip && payload.length >= 1024) {
+        pendingSend = gzipAsync(payload, { level: zlibConstants.Z_BEST_SPEED }).then(
+          (compressed) => {
+            if (res.destroyed || res.writableEnded) return;
+            headers['Content-Encoding'] = 'gzip';
+            headers.Vary = 'Accept-Encoding';
+            headers['Content-Length'] = compressed.length;
+            res.writeHead(code, headers);
+            res.end(compressed);
+          },
+          () => {
+            if (res.destroyed || res.writableEnded) return;
+            res.writeHead(code, headers);
+            res.end(payload);
+          },
+        );
+        return;
+      }
+      headers['Content-Length'] = Buffer.byteLength(payload);
       res.writeHead(code, headers);
-      if (code !== 413) return res.end(payload);
-      const socket = req.socket || res.socket;
-      const close = () => {
-        req.pause?.();
-        if (!socket || socket.destroyed) return;
-        socket.end?.();
-        const timeout = setTimeout(() => socket.destroy?.(), 500).unref();
-        socket.once?.('close', () => clearTimeout(timeout));
-      };
-      if (!res.write || req.complete) return res.end(payload, close);
-      // Node destroys Connection: close sockets on finish. Flush the complete response
-      // now and briefly discard in-flight bytes to avoid a TCP reset on Windows.
-      let done = false;
-      function finish() {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        req.off?.('end', finish);
-        req.off?.('aborted', finish);
-        req.off?.('close', finish);
-        req.off?.('error', finish);
-        res.off?.('close', finish);
-        res.off?.('error', finish);
-        if (socket && !socket.destroyed) req.once?.('error', () => {});
-        if (res.destroyed || res.writableEnded) close();
-        else res.end(close);
-      }
-      try {
-        res.write(payload);
-      } catch {
-        return close();
-      }
-      const timer = setTimeout(finish, 250).unref();
-      req.once?.('end', finish);
-      req.once?.('aborted', finish);
-      req.once?.('close', finish);
-      req.once?.('error', finish);
-      res.once?.('close', finish);
-      res.once?.('error', finish);
-      req.resume?.();
+      res.end(payload);
     };
+    const send = (code, value) => writePayload(code, JSON.stringify(value));
+    send.raw = (code, jsonString, precompressed) => writePayload(code, jsonString, precompressed);
+    send.gzip = canGzip;
     try {
       const route = url.pathname,
         method = req.method;
       const preview = isDevPreview();
       const allow = allowedMethods(route, preview);
       if (!allow && (preview || route.startsWith('/api/leagues/'))) fail(404, 'Endpoint not found');
-      if (allow && !allow.split(', ').includes(method)) fail(405, 'Method not allowed');
+      if (allow && allow !== method && (!allow.includes(',') || !allow.split(', ').includes(method)))
+        fail(405, 'Method not allowed');
       if (route === '/api/health') {
         const worker = { lastTickAt, ok: tickOK && Date.now() - lastTickAt <= 30000 };
         let ok = false;
@@ -891,6 +971,12 @@ export async function createApi(
         } catch {}
         return send(ok ? 200 : 503, { ok, storage: db.embedded ? 'postgres-embedded' : 'postgres', worker });
       }
+      if (inFlight >= maxInFlight) {
+        res.setHeader?.('Retry-After', '1');
+        return send(503, { error: 'The service is busy. Try again shortly.', code: 'UNAVAILABLE' });
+      }
+      inFlight++;
+      counted = true;
       if (!['GET', 'HEAD'].includes(method)) {
         if (!acceptsOrigin(req.headers.origin)) fail(403, 'Request origin rejected', 'ORIGIN_REJECTED');
         if (!req.headers['content-type']?.startsWith('application/json'))
@@ -898,8 +984,7 @@ export async function createApi(
       }
       const now = Date.now();
       rateLimit(req, route, now);
-      const token = /(?:^|;\s*)pb_session=([a-f0-9]+)/.exec(req.headers.cookie || '')?.[1];
-      let user = await sessionUser(token, now);
+      const token = cookieSessionRe.exec(req.headers.cookie || '')?.[1];
       const researchRoute = playerResearchRoute.exec(route);
       if (researchRoute && method === 'GET') {
         if ([...url.searchParams.keys()].some((k) => !['season', 'week'].includes(k)))
@@ -908,6 +993,35 @@ export async function createApi(
         return send(200, await research.get(researchRoute[1], { season, week }));
       }
       const key = method + ' ' + route;
+      if (method === 'GET' && token) {
+        let hash;
+        const getSession = () => {
+          hash ??= sha(token);
+          return {
+            hash,
+            now,
+            idleCutoff: now - idleMs,
+            touch: (lastSeen) =>
+              lastSeen === null || now - lastSeen >= 60000
+                ? run('UPDATE sessions SET last_seen=? WHERE hash=?', now, hash)
+                : undefined,
+          };
+        };
+        if (route === '/api/leagues') {
+          const s = getSession();
+          const row = await one(listLeaguesAuthSql, s.hash, now, s.idleCutoff);
+          if (row) {
+            await s.touch(row._last_seen);
+            return send.raw(200, row.payload);
+          }
+          if (!preview) fail(401, 'Sign in to use your account');
+        } else if (await engine.fastRead({ route, url, getSession, send, preview })) {
+          return;
+        } else if (await workspace.fastRead({ route, url, getSession, send, preview })) {
+          return;
+        }
+      }
+      let user = noSessionRoutes.has(key) ? null : await sessionUser(token, now);
       const publicHandler = publicRoutes.get(key);
       const needsSession = route.startsWith('/api/auth/')
         ? route === '/api/auth/me' ||
@@ -949,6 +1063,9 @@ export async function createApi(
         error: error.status ? error.message : 'Request failed',
         code: (error.status && error.code) || statusCodes[status] || 'INTERNAL',
       });
+    } finally {
+      if (pendingSend) await pendingSend;
+      if (counted) inFlight--;
     }
   };
   let lastTickAt = null,

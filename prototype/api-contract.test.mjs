@@ -670,6 +670,49 @@ try{
  assert.equal(await me(active),null);
  console.log('Logout-all, idle, absolute expiry and worker purge passed');
 }finally{Date.now=realNow}
+{
+ const {gunzipSync}=await import('node:zlib');
+ let releaseFeed;
+ const gate=new Promise(r=>{releaseFeed=r});
+ const bigGames=Array.from({length:40},(_,i)=>({id:'g'+i,name:'Game '+i+' payload padding text for compression'}));
+ const rawReq=async(handler,path,hdrs={})=>{
+  const req={headers:{origin,'content-type':'application/json',...hdrs},method:'GET',url:path,
+   socket:{remoteAddress:'127.0.0.1'},async *[Symbol.asyncIterator](){}};
+  const result={headers:{}};
+  const res={
+   setHeader(k,v){result.headers[k]=v},
+   writeHead(status,h){result.status=status;Object.assign(result.headers,h)},
+   end(data){result.raw=data}
+  };
+  await handler(req,res,new URL(path,origin));
+  return result;
+ };
+ const capped=await createApi(db,{origin,maxInFlight:1,footballFeed:{get:async()=>{await gate;return {season:2026,week:1,games:bigGames};}}});
+ await capped.tick();
+ const first=rawReq(capped,'/api/football/public',{'accept-encoding':'gzip'});
+ await new Promise(r=>setImmediate(r));
+ const shed=await rawReq(capped,'/api/auth/me');
+ assert.equal(shed.status,503);
+ assert.equal(shed.headers['Retry-After'],'1');
+ assert.equal(JSON.parse(shed.raw).code,'UNAVAILABLE');
+ const hp=await rawReq(capped,'/api/health');
+ assert.equal(hp.status,200);
+ assert.equal(JSON.parse(hp.raw).ok,true);
+ releaseFeed();
+ const gz=await first;
+ assert.equal(gz.status,200);
+ assert.equal(gz.headers['Content-Encoding'],'gzip');
+ assert.equal(gz.headers.Vary,'Accept-Encoding');
+ assert.equal(JSON.parse(gunzipSync(gz.raw)).games.length,40);
+ const tiny=await rawReq(capped,'/api/auth/me',{'accept-encoding':'gzip'});
+ assert.equal(tiny.status,200);
+ assert.equal(tiny.headers['Content-Encoding'],undefined);
+ const q0=await rawReq(capped,'/api/football/public',{'accept-encoding':'gzip;q=0'});
+ assert.equal(q0.status,200);
+ assert.equal(q0.headers['Content-Encoding'],undefined);
+ assert.equal(JSON.parse(q0.raw).games.length,40);
+ console.log('In-flight cap, health exemption and gzip compression passed');
+}
 await api.tick();
 await db.close();
 const failed=await request(api,'/api/health');

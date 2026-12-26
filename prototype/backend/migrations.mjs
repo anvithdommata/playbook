@@ -57,11 +57,17 @@ const steps = [
  CREATE INDEX sessions_user ON sessions(user_id);
  CREATE INDEX sessions_expires ON sessions(expires);
  CREATE INDEX sessions_last_seen ON sessions(last_seen);
- CREATE INDEX claims_status ON claims(league_id,status);
+ CREATE INDEX claims_status ON claims(league_id,status,created DESC);
+ CREATE INDEX claims_user ON claims(league_id,user_id,created DESC);
  CREATE INDEX ownership_user ON ownership(league_id,user_id);
+ CREATE INDEX lineups_week ON lineups(league,week);
  CREATE INDEX notifications_owner ON notifications(owner,id);
  CREATE INDEX trades_status ON trades(league,status);
+ CREATE INDEX trades_sender ON trades(league,sender,created DESC);
+ CREATE INDEX trades_recipient ON trades(league,recipient,created DESC);
  CREATE INDEX audit_league ON audit(league,id);
+ CREATE INDEX audit_movements ON audit(league,id DESC) WHERE action IN ('roster.drop','roster.correction','trade.accept','draft.pick');
+ CREATE INDEX stat_imports_history ON stat_imports(league,created DESC);
  CREATE INDEX messages_author ON league_messages(author,created);
  CREATE INDEX player_comments_page ON player_comments(league,player,id);
  CREATE INDEX message_reports_league ON message_reports(league,id);

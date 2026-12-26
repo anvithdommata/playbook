@@ -43,7 +43,8 @@ export function createIdentity(db,{one,all,run,fail,transaction,audit,hashPasswo
    await transaction(async ()=>{if(!await one('SELECT 1 FROM identity_tokens WHERE hash=? AND expires>?',tokenHash,Date.now()))fail(400,'Code already used or expired');if(encoded){const u=await one('SELECT * FROM users WHERE id=?',record.owner);await checkSecondFactor(u,b.code);await run('UPDATE users SET password=? WHERE id=?',encoded,record.owner);await run('DELETE FROM sessions WHERE user_id=?',record.owner);await run('DELETE FROM identity_tokens WHERE owner=?',record.owner);}else{await run('UPDATE users SET verified=1 WHERE id=?',record.owner);await run('DELETE FROM identity_tokens WHERE hash=?',tokenHash);}await audit(record.owner,action,{});},'user:'+record.owner);
    send(200,{ok:true,message:encoded?'Password reset. Sign in again.':'Email verified. You can sign in.'});return true;
   }
-  if(typeof b.currentPassword!=='string'||b.currentPassword.length>128||!await checkPassword(b.currentPassword,user.password))fail(401,'Current password is incorrect');
+  const passwordHash=user.password??(await one('SELECT password FROM users WHERE id=?',user.id))?.password;
+  if(typeof b.currentPassword!=='string'||b.currentPassword.length>128||!passwordHash||!await checkPassword(b.currentPassword,passwordHash))fail(401,'Current password is incorrect');
   if(action==='change-password'){
    const encoded=await hashPassword(password(b.password));await transaction(async ()=>{await checkSecondFactor(user,b.code);await run('UPDATE users SET password=? WHERE id=?',encoded,user.id);await run('DELETE FROM sessions WHERE user_id=?',user.id);await run('DELETE FROM identity_tokens WHERE owner=?',user.id);await audit(user.id,'password.change',{});},'user:'+user.id);send(200,{ok:true,message:'Password changed. All sessions were signed out.'});return true;
   }
