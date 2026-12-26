@@ -1,4 +1,4 @@
-// k6 load test. TEST = normal | sunday | steps | login | waivers | draft | sockets
+// k6 load test. TEST = normal | soak | sunday | steps | login | waivers | draft | sockets
 import http from 'k6/http';
 import { sleep } from 'k6';
 import exec from 'k6/execution';
@@ -12,7 +12,10 @@ const problems = new Counter('problems'), seen = new Trend('pick_seen_ms', true)
 const names = ['workspace', 'season', 'leagues', 'me', 'notifications', 'messages', 'claims', 'waiver-deadline', 'page', 'shared-stats', 'lineup-save', 'claim-submit', 'message-post'];
 const rate = (r, duration, startTime = '0s') => ({ executor: 'constant-arrival-rate', rate: r, timeUnit: '1s', duration, startTime, preAllocatedVUs: Math.min(3000, r * 2), maxVUs: Math.min(6000, r * 10), gracefulStop: '10s', exec: 'browse' });
 const STEPS = (__ENV.STEPS || '25,50,100,200,400').split(',').map(Number);
+// The soak is cut into 15-minute parts, so a slow decline shows.
+const PARTS = Number(__ENV.PARTS || 8), PART_MIN = Number(__ENV.PART_MIN || 15);
 const plans = {
+  soak: Object.fromEntries(Array.from({ length: PARTS }, (_, i) => ['part' + (i + 1), rate(170, PART_MIN + 'm', i * PART_MIN + 'm')])),
   normal: { normal: rate(170, '120s') },
   sunday: { sunday: rate(830, '60s') },
   steps: Object.fromEntries(STEPS.map((r, i) => ['rps' + r, rate(r, '30s', i * 42 + 's')])),

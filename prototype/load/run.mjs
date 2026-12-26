@@ -2,6 +2,7 @@
 // Usage: node load/run.mjs <test> [label]   Env: IMAGE CPUS MEM OUT ONLINE STEPS LOGINS
 // WEB=3 WORKERS=2 REDIS=1 NGINX=<nginx.conf> puts several app servers behind the load balancer (needs DB=postgres).
 // KILL=worker|web|redis stops that part hard, KILL_AT seconds after the waiver deadline or the test start; RESTART=1 brings it back 15 s later, HANG=1 freezes it instead.
+// The soak test runs PARTS x PART_MIN minutes of normal traffic and writes <label>-timeline.json.
 // DB=postgres runs Postgres in its own container (DBCPUS, POOL) from the SEED volumes made by seed-postgres.mjs.
 import { spawnSync, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -37,7 +38,7 @@ if (PG) { pg(fresh); pg('VACUUM ANALYZE sessions'); } else sql(`db.exec('${fresh
 const deadline = Date.now() + LEAD;
 if (test === 'waivers' && PG) pg(`UPDATE waiver_runs SET deadline=${deadline}`);
 else if (test === 'waivers') sql(`db.prepare('UPDATE waiver_runs SET deadline=?').run(${deadline})`);
-const samples = {};
+const samples = {}, timeline = [];
 try {
   if (process.env.REDIS) docker(['run', '-d', '--name', 'pbload-redis', '--network', 'pbload', '--network-alias', 'redis', '--cpus', '1', '--memory', '256m', 'redis:8-alpine', 'redis-server', '--save', '', '--maxmemory', '200mb', '--maxmemory-policy', 'noeviction']);
   const extra = (process.env.LIMITS || '').split(' ').filter(Boolean).flatMap(e => ['-e', e]);
@@ -51,15 +52,28 @@ try {
   const resolver = path.join(out, 'resolver.conf');
   if (WEB) writeFileSync(resolver, readFileSync(path.join(path.dirname(path.resolve(NGINX)), 'resolver.conf'), 'utf8').replace(/set_real_ip_from .*;/, 'set_real_ip_from 0.0.0.0/0;'));
   if (WEB) docker(['run', '-d', '--name', 'pbload-lb', '--network', 'pbload', '--network-alias', 'lb', '--cpus', '2', '-v', `${path.resolve(NGINX)}:/etc/nginx/nginx.conf:ro`, '-v', `${resolver}:/etc/nginx/resolver.conf:ro`, 'nginx:stable-alpine']);
-  const pass = ['ONLINE', 'STEPS', 'LOGINS', 'SHARED', 'SOCKETS'].filter(k => process.env[k]).flatMap(k => ['-e', `${k}=${process.env[k]}`]);
+  const pass = ['ONLINE', 'STEPS', 'LOGINS', 'SHARED', 'SOCKETS', 'PARTS', 'PART_MIN'].filter(k => process.env[k]).flatMap(k => ['-e', `${k}=${process.env[k]}`]);
   const k6 = spawn('docker', ['run', '--rm', '-u', 'root', '--network', 'pbload', '-v', `${here}:/load:ro`, '-v', `${out}:/out`, '-e', 'TEST=' + test, '-e', 'LABEL=' + label, ...WEB ? ['-e', 'BASE=http://lb:' + (process.env.LB_PORT || 8080)] : [], ...pass, 'grafana/k6:latest', 'run', '-q', '--no-usage-report', '/load/test.js']);
   let log = '', err = ''; k6.stdout.on('data', d => log += d); k6.stderr.on('data', d => err = (err + d).slice(-3000));
   const stats = spawn('docker', ['stats', '--format', '{{.Name}} {{.CPUPerc}} {{.MemUsage}}', ...parts]);
   stats.stdout.on('data', d => { for (const m of String(d).matchAll(/pbload-(\w+) ([\d.]+)% ([\d.]+)([MG])iB/g)) (samples[m[1]] ??= []).push([+m[2], +m[3] * (m[4] === 'G' ? 1024 : 1)]); });
+  // SOAK: once a minute, what a leak would show up in. A backup runs halfway, as it does every night.
+  const minute = test === 'soak' && setInterval(() => {
+    const row = { min: timeline.length + 1, mem: Object.fromEntries(Object.entries(samples).map(([k, v]) => [k, Math.round(v.slice(-20).reduce((n, s) => n + s[1], 0) / Math.min(20, v.length))])) };
+    try {
+      const [connections, waiting, mb] = pg("SELECT (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid()),(SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock'),pg_database_size(current_database())/1048576").split('|').map(Number);
+      Object.assign(row, { connections, waiting, databaseMb: mb, redisKeys: Number(docker(['exec', 'pbload-redis', 'redis-cli', 'dbsize']).match(/\d+/)) });
+    } catch (e) { row.error = e.message.slice(0, 200); }
+    timeline.push(row); writeFileSync(path.join(out, label + '-timeline.json'), JSON.stringify(timeline));
+  }, 60000);
+  if (test === 'soak') setTimeout(() => {
+    const start = Date.now(), b = spawn('docker', ['run', '--rm', '--network', 'pbload', '-e', 'PGHOST=db', '-e', 'PGUSER=postgres', '-e', 'PGDATABASE=postgres', '-e', 'PGPASSWORD=load', '--tmpfs', '/backups', '-v', path.join(here, '../infra/k8s/local/backup.sh') + ':/backup.sh:ro', 'postgres:18-alpine', 'sh', '/backup.sh']);
+    b.on('close', code => console.log('backup during the test: exit', code, 'in', Date.now() - start, 'ms, minute', timeline.length));
+  }, Number(process.env.PARTS || 8) * Number(process.env.PART_MIN || 15) * 30000);
   const victim = { worker: 'pbload-worker1', web: 'pbload-web1', redis: 'pbload-redis' }[KILL];
   if (victim) setTimeout(() => { docker(process.env.HANG ? ['pause', victim] : ['kill', '-s', 'KILL', victim], true); console.log('killed', victim, test === 'waivers' ? pg("SELECT count(*) FROM audit WHERE action='waiver.resolve'") + ' leagues settled at that moment' : ''); if (process.env.RESTART) setTimeout(() => docker([process.env.HANG ? 'unpause' : 'start', victim], true), 15000); },
     (test === 'waivers' ? Math.max(0, deadline - Date.now()) : 0) + KILL_AT * 1000);
-  const code = await new Promise(r => k6.on('close', r)); stats.kill();
+  const code = await new Promise(r => k6.on('close', r)); stats.kill(); clearInterval(minute);
   if (/"401":/.test(log)) { console.log('INVALID RUN: test users were signed out'); process.exitCode = 1; }
   console.log(log.trim() || err); if (code) console.log('k6 exit', code, err);
   console.log(JSON.stringify({ label, cpus: CPUS, mem: MEM, web: WEB || 1, workers: WORKERS, pool: PG && POOL,
