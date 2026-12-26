@@ -66,14 +66,14 @@ try {
     } catch (e) { row.error = e.message.slice(0, 200); }
     timeline.push(row); writeFileSync(path.join(out, label + '-timeline.json'), JSON.stringify(timeline));
   }, 60000);
-  if (test === 'soak') setTimeout(() => {
+  const backup = test === 'soak' && setTimeout(() => {
     const start = Date.now(), b = spawn('docker', ['run', '--rm', '--network', 'pbload', '-e', 'PGHOST=db', '-e', 'PGUSER=postgres', '-e', 'PGDATABASE=postgres', '-e', 'PGPASSWORD=load', '--tmpfs', '/backups', '-v', path.join(here, '../infra/k8s/local/backup.sh') + ':/backup.sh:ro', 'postgres:18-alpine', 'sh', '/backup.sh']);
     b.on('close', code => console.log('backup during the test: exit', code, 'in', Date.now() - start, 'ms, minute', timeline.length));
   }, Number(process.env.PARTS || 8) * Number(process.env.PART_MIN || 15) * 30000);
   const victim = { worker: 'pbload-worker1', web: 'pbload-web1', redis: 'pbload-redis' }[KILL];
   if (victim) setTimeout(() => { docker(process.env.HANG ? ['pause', victim] : ['kill', '-s', 'KILL', victim], true); console.log('killed', victim, test === 'waivers' ? pg("SELECT count(*) FROM audit WHERE action='waiver.resolve'") + ' leagues settled at that moment' : ''); if (process.env.RESTART) setTimeout(() => docker([process.env.HANG ? 'unpause' : 'start', victim], true), 15000); },
     (test === 'waivers' ? Math.max(0, deadline - Date.now()) : 0) + KILL_AT * 1000);
-  const code = await new Promise(r => k6.on('close', r)); stats.kill(); clearInterval(minute);
+  const code = await new Promise(r => k6.on('close', r)); stats.kill(); clearInterval(minute); clearTimeout(backup);
   if (/"401":/.test(log)) { console.log('INVALID RUN: test users were signed out'); process.exitCode = 1; }
   console.log(log.trim() || err); if (code) console.log('k6 exit', code, err);
   console.log(JSON.stringify({ label, cpus: CPUS, mem: MEM, web: WEB || 1, workers: WORKERS, pool: PG && POOL,

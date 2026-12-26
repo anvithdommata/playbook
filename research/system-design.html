@@ -151,6 +151,7 @@ th{font-weight:600}
 <table>
 <tr><th>Test</th><th>Simulated load</th><th>Target</th><th>Result, two runs unless noted</th></tr>
 <tr><td>Normal</td><td>1,000 online, 170 requests/sec, 3 servers</td><td>95% under 300 ms, under 0.1% errors</td><td>95% within 6 ms, 0.01% errors at most</td></tr>
+<tr><td>Steady traffic</td><td>Normal load for 25 minutes, with a backup</td><td>Does not slow down</td><td>One run: 95% within 6 ms from start to finish, no server errors</td></tr>
 <tr><td>Sunday spike</td><td>5,000 online, 830 requests/sec, 2 servers</td><td>Stays up and recovers</td><td>95% within 5 ms, 0.01% errors. Worst of seven runs: 21 ms, 0.19%</td></tr>
 <tr><td>Same spike, a server killed</td><td>3 servers, one killed halfway</td><td>Stays up</td><td>0.01% errors</td></tr>
 <tr><td>Same spike, Redis killed</td><td>3 servers, Redis gone for 15 seconds</td><td>Stays up</td><td>0.01% errors</td></tr>

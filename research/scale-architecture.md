@@ -42,6 +42,7 @@ Full tables, limits and how to repeat them: [load/README.md](../prototype/load/R
 
 - Every target passed: normal traffic, the Sunday spike with a server or Redis killed, about 30,000 waiver claims with a worker killed, and 1,200 live-draft connections.
 - One server used to fail 57-60% of the Sunday spike (830 requests/s). It now refuses under 1%, and two servers refuse almost nothing.
+- Steady traffic for 25 minutes (about 250,000 requests) stayed at p95 under 6 ms with no server errors, including during a backup.
 - Break-point: about 1,000 requests/s with one server, 1,500 with two. Then Postgres is the limit; giving it 4 CPUs carried four servers past 2,500.
 
 ## Decisions and why
@@ -61,7 +62,7 @@ Full tables, limits and how to repeat them: [load/README.md](../prototype/load/R
 
 ## What is not proven
 
-Nothing has run in AWS or been opened to the internet. The Terraform was checked offline with a stand-in for AWS. Real people, real internet delay and losing the whole PC are untested. Backups sit on the same PC as the database, so they cover mistakes and corruption, not a lost disk. Alerts were tested against a stand-in for Discord, and nothing yet notices if the backup container itself is gone. The helper was tested with a fake AI program only.
+Nothing has run in AWS or been opened to the internet. The Terraform was checked offline with a stand-in for AWS. Real people, real internet delay, load for longer than 25 minutes and losing the whole PC are untested. Backups sit on the same PC as the database, so they cover mistakes and corruption, not a lost disk. Alerts were tested against a stand-in for Discord, and nothing yet notices if the backup container itself is gone. The helper was tested with a fake AI program only.
 
 ## Resume wording that matches the evidence
 

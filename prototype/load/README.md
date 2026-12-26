@@ -28,6 +28,11 @@ are not the limit.
   matched the table (p95 5 ms, 0.01-0.02%). The first two had one short burst of refusals (p95 21 / 16 ms, 0.15 / 0.19%)
   that did not come back; other programs on the PC are the likely cause, not proven. Waivers with a worker killed after
   347 and 353 leagues: settled 4.3 / 5.2 s after the deadline, nothing lost or duplicated.
+- Steady load: 170 requests/s on 3 servers for 25 minutes, 251,754 requests (planned for 2 hours, stopped early). p95 was
+  5.5 ms in the first 15 minutes and 5.6 ms after. No server errors: 33 requests (0.01%) were refused, by a rate limit or
+  because two people changed the same thing. App server memory, database connections and Redis stayed flat. The database
+  grew 17 MB. Each worker grew about 8 MB, from about 55 to 62 MB; 25 minutes cannot tell warm-up from a slow leak.
+  A backup with its test restore took 6 s near the end and did not slow requests.
 - In the first two runs, the killed worker died with 233 and 421 of 830 leagues done. No claim was lost, no player awarded twice, no budget
   went negative. `npm run check:crash -- 830` also killed Redis and cut Postgres mid-run and compared every award with
   an undisturbed run: identical, settled in 4.4 s and 6.2 s.
@@ -61,7 +66,7 @@ Refused or failed requests, 5,000 people online, 30 seconds per step:
 
 ## Limits of these tests
 
-- One PC, about 30-60 second steps, no soak test. Three servers on one PC do not protect against losing the PC.
+- One PC, mostly 30-60 second steps; the longest run was 25 minutes. Three servers on one PC do not protect against losing the PC.
 - The request mix is a guess. The assistant and pages that call outside services are left out.
 - The table for one server is not a pure before/after of the code: waivers and jobs now run in separate workers.
 
