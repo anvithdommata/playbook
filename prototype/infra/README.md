@@ -25,6 +25,33 @@ The script targets docker-desktop and playbook explicitly. It also tags the loca
 
 For the rolling restart, replacement pod and CPU checks, start with `-NoForward` and run `node infra/k8s/smoke.mjs`. This restarts the web Deployment and deletes one web pod. The script owns a temporary loopback port-forward.
 
+## Postgres backups and recovery
+
+Compose and local Kubernetes run at 02:00 UTC and keep seven verified dumps. Compose also catches up at startup and becomes unhealthy without a verified dump in the last 26 hours. A failed run posts `BackupFailed` to Alertmanager when available. Set `ALERTMANAGER_URL=` in .env.scale to disable delivery. Run an extra backup with the stack running using
+
+```powershell
+docker compose --env-file .env.scale -p playbook-scale exec -T backup sh /backup.sh
+```
+
+Compose uses the postgres-backups volume. To use a host folder, set e.g. `BACKUP_DIR=D:/PlaybookBackups` in .env.scale before starting. Local Kubernetes uses the postgres-backups PVC. **A copy on the same disk is lost with the disk.** Copy completed `playbook-*.dump` files to protected off-machine storage. Treat them like production data. AWS uses RDS backups.
+
+Every run needs room on Postgres for a second database and on backup storage for an eighth dump. It restores into `playbook_backup_restore_check` and compares the migration version and counts for users, leagues, ownership, claims, waiver runs and drafts against the dump snapshot. A pre-existing check database blocks the run. After an abrupt interruption, confirm no backup is running and verify the database is disposable before manually removing it and any abandoned `.partial.*` files.
+
+### Disaster recovery
+
+1. Keep web, worker, migration and scheduled backup processes stopped. Start only Postgres on the replacement host with the playbook role and your saved credentials. For Compose use the commands below. Set BACKUP_DIR to the folder containing the recovered dump or use the surviving volume. Choose the desired UTC timestamp from the listing and replace the example name.
+
+   ```powershell
+   $stack = @('--env-file','.env.scale','-p','playbook-scale')
+   docker compose @stack up -d --wait db
+   docker compose @stack run --rm --no-deps backup ls -lt /backups
+   docker compose @stack run --rm --no-deps backup sh -ec 'createdb -T template0 playbook_recovered && pg_restore --exit-on-error --single-transaction -d playbook_recovered /backups/playbook-20261225T020000000000Z.dump'
+   docker compose @stack exec -T db psql -U playbook -d playbook_recovered -c 'SELECT max(version) FROM schema_migrations; SELECT count(*) FROM users; SELECT count(*) FROM leagues;'
+   ```
+
+2. Proceed only after a successful restore and plausible checks. Retry with a fresh database name if needed. For Compose, change the database path in the shared DATABASE_URL and the backup service's PGDATABASE in compose.yaml to `playbook_recovered`. Start with `.\infra\compose.ps1 start`, check /api/ready and inspect a known league. Keep the previous database until recovery is confirmed.
+3. For local Kubernetes, suspend the CronJob and stop app writes first. Run the same createdb, pg_restore and psql commands from a Postgres client with the dump mounted and the postgres Secret for authentication. Change the DATABASE_URL database name in the connections Secret and its generator in k8s/local.ps1, and PGDATABASE in k8s/local/backup.yaml. Reapply the overlay, restart web and worker pods with the updated Secret, then resume backups after checking the league.
+
 ## Monitoring and routing
 
 The proxy uses [NGINX dynamic upstream resolution](https://nginx.org/en/docs/http/ngx_http_upstream_module.html#resolve). Kustomize restricts file loading to its own tree, so CI compares the two nginx.conf copies. The Compose resolver trusts only the tunnel container for client IPs. Kubernetes trusts no external IP header. Keep the app and metrics ports private. NetworkPolicy enforcement requires a supporting CNI.

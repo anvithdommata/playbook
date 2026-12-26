@@ -42,6 +42,27 @@ services:
     cpus: 2
     mem_limit: 1g
     stop_grace_period: 45s
+  backup:
+    image: postgres:18-alpine
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment:
+      PGHOST: db
+      PGUSER: playbook
+      PGDATABASE: playbook
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      ALERTMANAGER_URL: ${ALERTMANAGER_URL-http://alertmanager:9093}
+    volumes:
+      - ./infra/k8s/local/backup.sh:/backup.sh:ro
+      - ${BACKUP_DIR:-postgres-backups}:/backups
+    command: [sh, /backup.sh, nightly]
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, sh, /backup.sh, health]
+      interval: 15s
+      start_period: 2m
+      retries: 2
   redis:
     image: redis:8-alpine
     # BullMQ keys must never be evicted.
@@ -137,6 +158,7 @@ networks:
     ipam:
       config: [{subnet: 172.29.188.0/29}]
 volumes:
+  postgres-backups:
   postgres-data:
   redis-data:
   metrics:

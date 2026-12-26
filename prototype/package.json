@@ -13,6 +13,7 @@
     "check:engine": "node engine.test.mjs && node lifecycles.test.mjs",
     "check:identity": "node identity.test.mjs",
     "check:backup": "node backup.test.mjs",
+    "check:pg-backup": "node pg-backup.test.mjs",
     "check:ui": "node ui-render.test.mjs && node saved-fantasy.test.mjs && node logo-reveal.test.mjs && node stat-cards.test.mjs && node state-machine.test.mjs && node lineup-check.test.mjs",
     "check:assistant": "node assistant.test.mjs && node assistant-tools.test.mjs && node assistant-tracing.test.mjs && node assistant-secretary.test.mjs && node assistant-helper.test.mjs",
     "migrate": "node scripts/migrate.mjs",

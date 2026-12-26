@@ -13,7 +13,7 @@ function Apply-PlaybookManifest([string]$Manifest) {
     if ($LASTEXITCODE) { throw 'Manifest apply failed' }
 }
 if ($Action -eq 'stop') {
-    Invoke-PlaybookKubectl delete hpa/web job/migrate --ignore-not-found
+    Invoke-PlaybookKubectl delete hpa/web job/migrate cronjob/backup --ignore-not-found
     Invoke-PlaybookKubectl scale deployment/web deployment/worker deployment/proxy --replicas=0
     Invoke-PlaybookKubectl wait --for=delete pod -l 'app in (web,worker,proxy)' --timeout=90s
     Invoke-PlaybookKubectl scale statefulset/db statefulset/redis --replicas=0
@@ -68,7 +68,7 @@ Invoke-PlaybookKubectl rollout status statefulset/db --timeout=180s
 Invoke-PlaybookKubectl delete job migrate --ignore-not-found
 Apply-PlaybookKinds Job
 Invoke-PlaybookKubectl wait --for=condition=complete job/migrate --timeout=300s
-Apply-PlaybookKinds 'Deployment|PodDisruptionBudget|HorizontalPodAutoscaler'
+Apply-PlaybookKinds 'Deployment|PodDisruptionBudget|HorizontalPodAutoscaler|PersistentVolumeClaim|CronJob'
 foreach ($app in 'web','worker','proxy') {
     Invoke-PlaybookKubectl rollout status deployment/$app --timeout=180s
 }

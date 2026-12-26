@@ -36,7 +36,7 @@ Server settings: `PG_POOL_MAX` connections per app server (10), `PG_CONNECT_TIME
 
 **Data from the old SQLite version:** on the first local start with an empty database, the app copies `data/playbook.sqlite` across, all or nothing. The old file is only read and stays where it is. For a server, run `npm run import:sqlite -- OLD_FILE` with `DATABASE_URL` set.
 
-**Backups:** local ones are described in [LOCAL-LEAGUE-ENGINE.md](LOCAL-LEAGUE-ENGINE.md). For a server use Postgres' own tools, for example `docker compose exec -T db pg_dump -U playbook -Fc playbook > playbook.dump`, and restore into a new, empty database with `pg_restore`.
+**Backups:** See [embedded backups](LOCAL-LEAGUE-ENGINE.md) or [nightly Docker and local Kubernetes backups and disaster recovery](infra/README.md#postgres-backups-and-recovery). Keep a protected copy on another disk.
 
 Still on SQLite: the small live-feed request budget file, and the optional Yahoo collector, whose adapter in NFL Predictions reads the player list from the old `data/playbook.sqlite`.
 
