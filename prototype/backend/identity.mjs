@@ -1,4 +1,5 @@
 import {randomBytes,createHash,createHmac,createCipheriv,createDecipheriv,timingSafeEqual} from 'node:crypto';
+import {MFA,mfaState,next} from './lifecycles.mjs';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 export function totp(secret,step=Math.floor(Date.now()/30000),digits=6){const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(step));const mac=createHmac('sha1',secret).update(counter).digest(),offset=mac[mac.length-1]&15;return String((mac.readUInt32BE(offset)&0x7fffffff)%10**digits).padStart(digits,'0');}
 function base32(bytes){const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';let bits=0,value=0,result='';for(const byte of bytes){value=(value<<8)|byte;bits+=8;while(bits>=5){result+=alphabet[(value>>>(bits-5))&31];bits-=5;}}if(bits)result+=alphabet[(value<<(5-bits))&31];return result;}
@@ -50,13 +51,23 @@ export function createIdentity(db,{one,all,run,fail,transaction,audit,hashPasswo
   }
   if(!key)fail(503,'MFA encryption key is not configured');
   if(action==='mfa/start'){
-   if((await one('SELECT enabled FROM mfa WHERE owner=?',user.id))?.enabled)fail(409,'MFA is already enabled');
-   const secret=randomBytes(20);await run('INSERT INTO mfa(owner,secret) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET secret=excluded.secret,last_step=-1',user.id,encrypt(secret));const encoded=base32(secret);
+   const secret=randomBytes(20);
+   await transaction(async ()=>{
+    next(MFA,mfaState(await one('SELECT enabled FROM mfa WHERE owner=?',user.id)),'start','MFA is already enabled');
+    await run('INSERT INTO mfa(owner,secret) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET secret=excluded.secret,last_step=-1',user.id,encrypt(secret));
+   },'user:'+user.id);
+   const encoded=base32(secret);
    send(200,{secret:encoded,uri:`otpauth://totp/Playbook:${encodeURIComponent(user.email)}?secret=${encoded}&issuer=Playbook&algorithm=SHA1&digits=6&period=30`});return true;
   }
   await transaction(async ()=>{
-   if(action==='mfa/enable'){if((await one('SELECT enabled FROM mfa WHERE owner=?',user.id))?.enabled)fail(409,'MFA is already enabled');await checkSecondFactor(user,b.code,true);await run('UPDATE mfa SET enabled=1 WHERE owner=?',user.id);}
-   else if(action==='mfa/disable'){await checkSecondFactor(user,b.code,true);await run('DELETE FROM mfa WHERE owner=?',user.id);}
+   const current=mfaState(await one('SELECT enabled FROM mfa WHERE owner=?',user.id));
+   if(action==='mfa/enable'){
+    next(MFA,current,'enable',current==='ENABLED'?'MFA is already enabled':'Start authenticator setup first');
+    await checkSecondFactor(user,b.code,true);await run('UPDATE mfa SET enabled=1 WHERE owner=?',user.id);
+   }else if(action==='mfa/disable'){
+    next(MFA,current,'disable','MFA is not enabled');
+    await checkSecondFactor(user,b.code,true);await run('DELETE FROM mfa WHERE owner=?',user.id);
+   }
    await run('DELETE FROM sessions WHERE user_id=?',user.id);await audit(user.id,action,{});
   },'user:'+user.id);send(200,{ok:true,message:'Authenticator setting changed. Sign in again.'});return true;
  }

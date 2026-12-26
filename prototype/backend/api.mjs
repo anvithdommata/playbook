@@ -964,7 +964,10 @@ export async function createApi(
       if (allow && allow !== method && (!allow.includes(',') || !allow.split(', ').includes(method)))
         fail(405, 'Method not allowed');
       if (route === '/api/health') {
-        const worker = { lastTickAt, ok: tickOK && Date.now() - lastTickAt <= 30000 };
+        const worker = {
+          lastTickAt,
+          ok: workerState === 'healthy' && lastTickAt !== null && Date.now() - lastTickAt <= 30000,
+        };
         let ok = false;
         try {
           ok = !!(await one('SELECT 1 AS ok')).ok && worker.ok;
@@ -1069,7 +1072,7 @@ export async function createApi(
     }
   };
   let lastTickAt = null,
-    tickOK = false,
+    workerState = 'starting',
     ticking = null;
   async function runTick() {
     const now = Date.now();
@@ -1079,9 +1082,9 @@ export async function createApi(
         nextPurge = now + 60000;
       }
       await engine.tick();
-      tickOK = true;
+      workerState = 'healthy';
     } catch (error) {
-      tickOK = false;
+      workerState = 'degraded';
       throw error;
     } finally {
       lastTickAt = Date.now();

@@ -177,7 +177,13 @@ function buildProfile(){
  const syncAdminLink=user=>{const link=document.querySelector('#admin-link');if(link)link.hidden=user?.role!=='ADMIN'};
  const items=()=>[...menu.querySelectorAll('.op-role-btn:not(:disabled),[role=menuitem]:not(:disabled)')];
  const close=(focus=true)=>{menu.hidden=true;btn.setAttribute('aria-expanded','false');if(focus)btn.focus()};
- let session=null,failed=false,switching=false,switchError='',loadSeq=0,lastAccountKey='';
+ const accountState=machine('loading',{
+  loading:{ok:'ready',fail:'failed'},
+  ready:{ok:'ready',switch:'switching',reload:'loading'},
+  switching:{ok:'ready',fail:'ready'},
+  failed:{ok:'ready',reload:'loading'},
+ });
+ let session=null,switchError='',loadSeq=0,lastAccountKey='';
 
  function syncMenuControls(){
   const light=document.documentElement.dataset.theme==='light';
@@ -198,14 +204,16 @@ function buildProfile(){
  }
 
  function accountRenderKey(){
-  if(!session&&!failed)return 'loading';
+  if(accountState.is('loading'))return 'loading';
   const me=session?.user||null;
-  return JSON.stringify([Boolean(session?.devPreviewAuth),me?.email||'',me?.role||'',me?.verified??null,failed,switching,switchError]);
+  return JSON.stringify([accountState.state,Boolean(session?.devPreviewAuth),me?.email||'',me?.role||'',me?.verified??null,switchError]);
  }
 
  function renderMenu({focusRole='',focusFirst=false}={}){
   if(menu.hidden)return;
   syncMenuControls();
+  const switching=accountState.is('switching');
+  const failed=accountState.is('failed');
   const nextKey=accountRenderKey();
   const accountChanged=nextKey!==lastAccountKey;
   if(accountChanged){
@@ -213,7 +221,7 @@ function buildProfile(){
    const savedFocus=activeWasInAccount?captureMenuFocus():null;
    const me=session?.user||null,devPreview=Boolean(session?.devPreviewAuth);
    const link=(href,label)=>`<a role="menuitem" tabindex="-1" href="${href}">${label}</a>`;
-   if(!session&&!failed){
+   if(accountState.is('loading')){
     accountSlot.innerHTML='<div class="op-menu-head"><span class="pb-shimmer-text">Checking account…</span></div>';
    }else if(devPreview&&me){
     const role=me.role==='ADMIN'?'ADMIN':'USER';
@@ -244,11 +252,11 @@ function buildProfile(){
   try{
    const next=await authSession({fresh});
    if(seq!==loadSeq)return;
-   session=next;failed=false;
+   session=next;accountState.send('ok');
    syncAdminLink(session.user);
   }catch{
    if(seq!==loadSeq)return;
-   if(!session)failed=true;
+   if(!session)accountState.send('fail');
   }
   if(!menu.hidden)renderMenu({focusFirst});
  }
@@ -265,20 +273,22 @@ function buildProfile(){
   const roleBtn=e.target.closest('[data-dev-role]');
   if(roleBtn){
    const targetRole=roleBtn.dataset.devRole;
-   if(switching||isDevSwitchBusy()||session?.user?.role===targetRole)return;
-   switching=true;switchError='';
+   if(accountState.is('switching')||isDevSwitchBusy()||session?.user?.role===targetRole)return;
+   if(!accountState.send('switch'))return;
+   switchError='';
    renderMenu();
    try{
     const next=await switchDevPreviewRole(targetRole,{source:'profile-menu'});
     if(next){
      ++loadSeq;
-     session=next;failed=false;
+     session=next;
      syncAdminLink(session.user);
     }
+    accountState.send('ok');
    }catch(err){
     switchError=err?.message||'Could not switch preview role.';
+    accountState.send('fail');
    }finally{
-    switching=false;
     renderMenu({focusRole:targetRole});
    }
    return;
@@ -296,7 +306,7 @@ function buildProfile(){
  });
  document.addEventListener('playbook:auth-change',e=>{
   if(e.detail?.session){
-   ++loadSeq;session=e.detail.session;failed=false;syncAdminLink(session.user);
+   ++loadSeq;session=e.detail.session;accountState.send('ok');syncAdminLink(session.user);
    if(e.detail.source!=='profile-menu'&&!menu.hidden)renderMenu();
    return;
   }

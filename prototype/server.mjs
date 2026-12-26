@@ -23,8 +23,10 @@ const devPreviewAuth=process.env.NODE_ENV!=='production'&&isLoopback&&process.en
 const allowLoopbackOrigins=process.env.NODE_ENV!=='production'&&!process.env.PUBLIC_ORIGIN;
 const api=await createApi(db,{origin,secure:origin.startsWith('https://'),sendMail:emailDeliveryFromEnv(),devPreviewAuth,allowLoopbackOrigins});
 // Deadlines live in the database, so work that came due while the app was down runs at the next start.
-let working=null;
-function tick(){working??=api.tick().catch(e=>console.error('League worker failed:',e.code||e.name)).finally(()=>{working=null});}
+const SERVER={running:{stop:'draining'},draining:{close:'closed'},closed:{}};
+let serverState='running',working=null;
+const transitionServer=event=>{const to=SERVER[serverState]?.[event];if(!to)return false;serverState=to;return true;};
+function tick(){if(serverState!=='running')return;working??=api.tick().catch(e=>console.error('League worker failed:',e.code||e.name)).finally(()=>{working=null});}
 tick();
 const worker=setInterval(tick,1000);worker.unref();
 const stopHeartbeat=startHeartbeatTransport({url:process.env.FALLBACK_COORDINATOR_URL,token:process.env.FALLBACK_INGEST_TOKEN});
@@ -47,18 +49,17 @@ const server=http.createServer(async(req,res)=>{
 });
 server.requestTimeout=15000;server.headersTimeout=10000;server.listen(port,host,()=>console.log(`Local: http://${host}:${port}`));
 
-let stopping=false;
 function shutdown(){
- if(stopping)return;
- stopping=true;
+ if(!transitionServer('stop'))return;
+ clearInterval(worker);
+ stopHeartbeat();
  setTimeout(()=>process.exit(1),14000).unref();
  server.close(async()=>{
   await Promise.allSettled([...inFlight,working]);
   try{await db.close()}
   catch(error){console.error('Database close failed',error.code);process.exitCode=1}
+  finally{transitionServer('close')}
  });
- clearInterval(worker);
- stopHeartbeat();
 }
 process.on('SIGTERM',shutdown);
 process.on('SIGINT',shutdown);

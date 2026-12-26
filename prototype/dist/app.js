@@ -236,7 +236,25 @@ function assistantAnswer(question){const lower=question.toLowerCase(),mentioned=
 }
 // Assistant request: idle ─ask─▶ waiting ─done─▶ idle. A second question is refused while waiting.
 const assistantRequest=machine('idle',{idle:{ask:'waiting'},waiting:{done:'idle'}});
-const assistantProvider={phase:'idle',data:null,status:null,busy:'',error:'',notice:''};
+// Assistant drawer provider lifecycle: matches assistant-connect.js so phase and busy cannot diverge.
+const assistantProviderState=machine('idle',{
+ idle:{load:'loading',sync:'ready',reset:'idle'},
+ loading:{load:'loading',ok:'ready',out:'signed-out',fail:'error',sync:'ready',reset:'idle'},
+ ready:{save:'saving',refresh:'refreshing',load:'loading',sync:'ready',reset:'idle'},
+ saving:{ok:'ready',out:'signed-out',sync:'ready',reset:'idle'},
+ refreshing:{ok:'ready',out:'signed-out',sync:'ready',reset:'idle'},
+ 'signed-out':{load:'loading',sync:'ready',reset:'idle'},
+ error:{load:'loading',refresh:'refreshing',sync:'ready',reset:'idle'},
+},()=>paintAssistantProvider());
+const assistantProvider={data:null,status:null,error:'',notice:''};
+const drawerProviderView=()=>({
+ phase:assistantProviderState.is('saving','refreshing')?'ready':assistantProviderState.state,
+ busy:assistantProviderState.is('saving','refreshing')?assistantProviderState.state:'',
+ data:assistantProvider.data,
+ status:assistantProvider.status,
+ error:assistantProvider.error,
+ notice:assistantProvider.notice,
+});
 let assistantLoadSeq=0;
 let assistantAppliedSeq=0;
 let assistantActiveMutation=0;
@@ -244,52 +262,53 @@ let assistantPendingSync=null;
 let assistantAskSeq=0;
 let pendingSwitcherFocus='';
 function setDrawerSignedOut(){
- assistantProvider.phase='signed-out';
  assistantProvider.data=null;
  assistantProvider.status=null;
  assistantProvider.error='';
  assistantProvider.notice='';
+ assistantProviderState.send('out');
 }
 function paintAssistantProvider(){
  if(state.drawer!=='assistant')return;
+ const view=drawerProviderView();
  const sw=document.querySelector('#assistant-switcher');
  if(sw){
-  const next=renderDrawerSwitcher(assistantProvider);
+  const next=renderDrawerSwitcher(view);
   if(sw.dataset.html!==next){
    const curFocus=captureFocusSelector(sw);
    if(curFocus)pendingSwitcherFocus=curFocus;
    const focusHereOrLost=Boolean(curFocus)||!document.activeElement||document.activeElement===document.body||document.activeElement===document.documentElement;
    sw.innerHTML=next;sw.dataset.html=next;document.dispatchEvent(new Event('gridiron:content'));
    if(pendingSwitcherFocus&&focusHereOrLost){
-    if(restoreFocusSelector(sw,pendingSwitcherFocus)||!assistantProvider.busy)pendingSwitcherFocus='';
-   }else if(!assistantProvider.busy){
+    if(restoreFocusSelector(sw,pendingSwitcherFocus)||!view.busy)pendingSwitcherFocus='';
+   }else if(!view.busy){
     pendingSwitcherFocus='';
    }
   }
   const active=assistantProvider.data?.active;
   const provSel=sw.querySelector('#asw-provider');
-  if(provSel&&active&&!assistantProvider.busy){
+  if(provSel&&active&&!view.busy){
    const key=active.mode==='cli'?`cli:${active.provider||''}`:active.mode==='langchain'?'langchain':'none';
    if(provSel.value!==key&&[...provSel.options].some(o=>o.value===key))provSel.value=key;
   }
  }
  const introSetup=document.querySelector('#assistant-intro-setup');
  if(introSetup){
-  const isHostedNone=assistantProvider.phase==='ready'&&assistantProvider.status?.mode==='none'&&!assistantProvider.status?.localCliEnabled;
+  const isHostedNone=view.phase==='ready'&&assistantProvider.status?.mode==='none'&&!assistantProvider.status?.localCliEnabled;
   introSetup.textContent=isHostedNone
    ?"Free local answers work here; using your own Claude, Codex or Antigravity plan isn't available on the hosted site yet."
    :'Use Claude Code, Codex, or Antigravity on your computer, or manage your AI setup in Account.';
  }
  const el=document.querySelector('#assistant-status');
  if(el){
-  el.textContent=assistantProvider.phase==='loading'?'Checking connection…'
-   :assistantProvider.phase==='signed-out'?'Sign in to use the assistant.'
-   :assistantProvider.phase==='error'?(assistantProvider.error||'Could not reach the assistant server.')
+  el.textContent=view.phase==='loading'?'Checking connection…'
+   :view.phase==='signed-out'?'Sign in to use the assistant.'
+   :view.phase==='error'?(assistantProvider.error||'Could not reach the assistant server.')
    :assistantStatusText(assistantProvider.status);
  }
  const limits=document.querySelector('#assistant-limits');
  if(limits){
-  if(assistantProvider.phase==='signed-out')limits.textContent='Fantasy football only · sign in to ask the assistant';
+  if(view.phase==='signed-out')limits.textContent='Fantasy football only · sign in to ask the assistant';
   else if(assistantProvider.status)limits.textContent=usageLine(assistantProvider.status);
  }
 }
@@ -299,22 +318,23 @@ function populateAssistantLeagues(rows){
  if(select)select.innerHTML='<option value="">No connected league</option>'+rows.map(l=>`<option value="${esc(l.id)}" ${l.id===state.assistantContext?.leagueId?'selected':''}>${esc(l.name)}</option>`).join('');
 }
 async function loadAssistantSession(knownUser){
- if(assistantActiveMutation){
-  paintAssistantProvider();
-  apiRequest('/leagues').then(populateAssistantLeagues).catch(()=>{});
+ if(assistantActiveMutation||!assistantProviderState.send('load')){
+  if(assistantActiveMutation){
+   paintAssistantProvider();
+   apiRequest('/leagues').then(populateAssistantLeagues).catch(()=>{});
+  }
   return;
  }
  const loadSeq=++assistantLoadSeq;
  const mutSeq=providerMutationSeq();
  const authSeq=providerAuthEpoch();
- assistantProvider.phase='loading';assistantProvider.error='';assistantProvider.notice='';
+ assistantProvider.error='';assistantProvider.notice='';
  paintAssistantProvider();
  try{
   const user=knownUser!==undefined?knownUser:await currentUser();
   if(loadSeq!==assistantLoadSeq||mutSeq!==providerMutationSeq()||authSeq!==providerAuthEpoch()||assistantActiveMutation||state.drawer!=='assistant')return;
   if(!user){
    setDrawerSignedOut();
-   paintAssistantProvider();
    return;
   }
   const [providers,status,rows]=await Promise.all([
@@ -325,45 +345,44 @@ async function loadAssistantSession(knownUser){
   if(loadSeq!==assistantLoadSeq||mutSeq!==providerMutationSeq()||authSeq!==providerAuthEpoch()||assistantActiveMutation||state.drawer!=='assistant')return;
   assistantProvider.data=providers;
   assistantProvider.status=statusFromProviders(providers,status);
-  assistantProvider.phase='ready';
-  paintAssistantProvider();
+  assistantProviderState.send('ok');
   populateAssistantLeagues(rows);
  }catch(error){
   if(loadSeq!==assistantLoadSeq||mutSeq!==providerMutationSeq()||authSeq!==providerAuthEpoch()||assistantActiveMutation||state.drawer!=='assistant')return;
   if(errorCode(error)==='AUTH_REQUIRED'){
    setDrawerSignedOut();
   }else{
-   assistantProvider.phase='error';
    assistantProvider.error=error?.message||'Could not reach the assistant server.';
+   assistantProviderState.send('fail');
   }
-  paintAssistantProvider();
  }
 }
-async function runDrawerMutation(kind,requestFn,okNotice,failFallback){
- if(assistantActiveMutation)return;
+async function runDrawerMutation(event,requestFn,okNotice,failFallback){
+ if(assistantActiveMutation||!assistantProviderState.can(event))return;
  ++assistantLoadSeq;
  const startAuth=providerAuthEpoch();
- assistantProvider.busy=kind;assistantProvider.error='';assistantProvider.notice='';
+ assistantProvider.error='';assistantProvider.notice='';
+ assistantProviderState.send(event);
  const {seq,promise}=enqueueProviderMutation(async mySeq=>{
   if(startAuth!==providerAuthEpoch()){
-   if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0}
+   if(assistantActiveMutation===mySeq)assistantActiveMutation=0;
    return;
   }
   try{
    const updated=await requestFn();
    if(startAuth!==providerAuthEpoch()){
-    if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0}
+    if(assistantActiveMutation===mySeq)assistantActiveMutation=0;
     return;
    }
    if(mySeq<assistantAppliedSeq){
-    if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0;paintAssistantProvider()}
+    if(assistantActiveMutation===mySeq){assistantActiveMutation=0;assistantProviderState.send('ok')}
     return;
    }
    let nextStatus=statusFromProviders(updated,assistantProvider.status);
    if(nextStatus?.mode==='langchain'&&!nextStatus.tokens){
     const freshSt=await apiRequest('/assistant/status').catch(()=>null);
     if(startAuth!==providerAuthEpoch()){
-     if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0}
+     if(assistantActiveMutation===mySeq)assistantActiveMutation=0;
      return;
     }
     if(freshSt)nextStatus=statusFromProviders(updated,freshSt);
@@ -372,20 +391,19 @@ async function runDrawerMutation(kind,requestFn,okNotice,failFallback){
    assistantPendingSync=null;
    assistantProvider.data=updated;
    assistantProvider.status=nextStatus;
-   assistantProvider.phase='ready';
    assistantProvider.notice=okNotice;
-   if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0}
-   paintAssistantProvider();
+   if(assistantActiveMutation===mySeq)assistantActiveMutation=0;
+   assistantProviderState.send('ok');
    emitProviderChange(updated,'drawer',mySeq,assistantProvider.status);
   }catch(error){
    if(startAuth!==providerAuthEpoch()){
-    if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0}
+    if(assistantActiveMutation===mySeq)assistantActiveMutation=0;
     return;
    }
    if(errorCode(error)==='AUTH_REQUIRED'){
     assistantPendingSync=null;
+    if(assistantActiveMutation===mySeq)assistantActiveMutation=0;
     setDrawerSignedOut();
-    if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0;paintAssistantProvider()}
     return;
    }
    let syncedFresh=false;
@@ -396,7 +414,7 @@ async function runDrawerMutation(kind,requestFn,okNotice,failFallback){
       apiRequest('/assistant/status').catch(()=>null),
      ]);
      if(startAuth!==providerAuthEpoch()){
-      if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0}
+      if(assistantActiveMutation===mySeq)assistantActiveMutation=0;
       return;
      }
      if(freshProviders&&mySeq>=assistantAppliedSeq){
@@ -404,19 +422,18 @@ async function runDrawerMutation(kind,requestFn,okNotice,failFallback){
       assistantPendingSync=null;
       assistantProvider.data=freshProviders;
       assistantProvider.status=statusFromProviders(freshProviders,freshStatus||assistantProvider.status);
-      assistantProvider.phase='ready';
       syncedFresh=true;
       emitProviderChange(freshProviders,'drawer',mySeq,assistantProvider.status);
      }
     }catch(reloadErr){
      if(startAuth!==providerAuthEpoch()){
-      if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0}
+      if(assistantActiveMutation===mySeq)assistantActiveMutation=0;
       return;
      }
      if(errorCode(reloadErr)==='AUTH_REQUIRED'){
       assistantPendingSync=null;
+      if(assistantActiveMutation===mySeq)assistantActiveMutation=0;
       setDrawerSignedOut();
-      if(assistantActiveMutation===mySeq){assistantProvider.busy='';assistantActiveMutation=0;paintAssistantProvider()}
       return;
      }
     }
@@ -426,19 +443,16 @@ async function runDrawerMutation(kind,requestFn,okNotice,failFallback){
      assistantAppliedSeq=assistantPendingSync.seq;
      assistantProvider.data=assistantPendingSync.providers;
      assistantProvider.status=statusFromProviders(assistantPendingSync.providers,assistantProvider.status);
-     assistantProvider.phase='ready';
      assistantPendingSync=null;
     }
     assistantProvider.error=error?.message||failFallback;
     assistantProvider.notice='';
-    assistantProvider.busy='';
     assistantActiveMutation=0;
-    paintAssistantProvider();
+    assistantProviderState.send('ok');
    }
   }
  });
  assistantActiveMutation=seq;
- paintAssistantProvider();
  return promise;
 }
 async function selectDrawerProvider(payload){
@@ -450,15 +464,15 @@ async function selectDrawerProvider(payload){
   paintAssistantProvider();
   return;
  }
- return runDrawerMutation('saving',()=>apiRequest('/assistant/providers/select',payload),'Provider updated.','Could not update provider.');
+ return runDrawerMutation('save',()=>apiRequest('/assistant/providers/select',payload),'Provider updated.','Could not update provider.');
 }
 async function refreshDrawerProviders(){
  if(assistantActiveMutation)return;
- if(assistantProvider.phase==='error'&&!assistantProvider.data){loadAssistantSession();return}
- return runDrawerMutation('refreshing',()=>apiRequest('/assistant/providers/refresh',{}),'CLI providers re-checked.','Could not refresh CLI providers.');
+ if(assistantProviderState.is('error')&&!assistantProvider.data){loadAssistantSession();return}
+ return runDrawerMutation('refresh',()=>apiRequest('/assistant/providers/refresh',{}),'CLI providers re-checked.','Could not refresh CLI providers.');
 }
 async function openAssistant(question){if(state.drawer!=='assistant'){state.assistantContext={leagueId:document.querySelector('#saved-fantasy-page')?.dataset.league||document.querySelector('#league-workspace')?.dataset.league||'',week:Number(document.querySelector('#saved-week')?.value||document.querySelector('#native-week')?.value||state.week)};state.drawer='assistant';drawerFrame('✧ Playbook Assistant','Analyst and secretary',`<h3 class="assistant-greeting">Fantasy Assistant</h3><div class="assistant-intro"><strong>Your fantasy analyst and secretary</strong><br>Ask in your own words, typos welcome. I compare players, review your lineup, research waivers and trades, and can prepare lineup moves, waiver claims with FAAB bids and trade offers. Nothing changes until you tap Confirm. Pick a saved league below so I can see your roster. Forecasts are dated saved snapshots. <span id="assistant-intro-setup">Use Claude Code, Codex, or Antigravity on your computer, or manage your AI setup in Account.</span><div class="assistant-intro-foot"><span id="assistant-status">Checking connection…</span><a href="#account" data-nav="account">Manage account / sign in ↗</a></div></div><div id="assistant-switcher"></div><div class="assistant-context"><label>Fantasy task<select id="assistant-task"><option value="auto">Auto-detect fantasy task</option><option value="compare">Player comparison</option><option value="trade_calculator">Trade calculator</option><option value="trade_ideas">Trade ideas</option><option value="waivers">Waivers / FAAB</option><option value="roster">Improve my lineup</option><option value="predraft">Draft preparation</option><option value="trending">Trending players</option><option value="help">Playbook help</option></select></label><label>Projection source<select id="assistant-source"><option value="playbook">Playbook model</option><option value="sleeper">Sleeper approximation</option></select></label><label>League context<select id="assistant-league"><option value="">No connected league</option>${state.assistantContext.leagueId?`<option value="${esc(state.assistantContext.leagueId)}" selected>Selected saved league</option>`:''}</select></label><label>Week<input id="assistant-week" type="number" min="1" max="18" value="${state.assistantContext.week}"></label></div><div class="assistant-trade-fields" id="assistant-trade-fields" hidden><label>Give · exact names, separated by commas<input id="assistant-trade-give" maxlength="250" placeholder="Justin Jefferson"></label><label>Receive · exact names, separated by commas<input id="assistant-trade-receive" maxlength="250" placeholder="Garrett Wilson"></label><small>Saved weekly point comparison, not season-long trade value.</small></div><div class="suggestions">${['jefferson or wilson this week?','Who should I start at flex?','Which NFL players are trending?','Bid $5 on the best available RB'].map(q=>`<button class="suggestion" data-prompt="${esc(q)}">${q} ↗</button>`).join('')}</div><div id="messages" aria-live="polite"></div>`,`<div class="assistant-input"><form id="assistant-form"><label class="sr-only" for="assistant-question">Ask about players or your roster</label><input id="assistant-question" placeholder="Ask anything fantasy, e.g. shud i start bijan or gibbs" maxlength="500" autocomplete="off"><button class="button primary" aria-label="Send question">↑</button></form><small id="assistant-limits">Fantasy football only</small></div>`);renderMessages();loadAssistantSession()}
- if(question&&assistantRequest.send('ask')){const myAsk=++assistantAskSeq;state.messages.push({role:'user',text:question});renderMessages();const btn=document.querySelector('#assistant-form button');if(btn)btn.disabled=true;const reqActive=assistantProvider.data?.active?{...assistantProvider.data.active}:assistantProvider.status?{mode:assistantProvider.status.mode,provider:assistantProvider.status.activeProvider||assistantProvider.status.provider,model:assistantProvider.status.activeModel??assistantProvider.status.model,effort:assistantProvider.status.activeEffort||assistantProvider.status.thinking}:null;try{const response=await fetch('/api/assistant',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({question,week:Number(document.querySelector('#assistant-week')?.value||state.week),task:document.querySelector('#assistant-task')?.value||'auto',tradeGive:document.querySelector('#assistant-trade-give')?.value.split(',').map(s=>s.trim()).filter(Boolean),tradeReceive:document.querySelector('#assistant-trade-receive')?.value.split(',').map(s=>s.trim()).filter(Boolean),source:document.querySelector('#assistant-source')?.value||'playbook',leagueId:document.querySelector('#assistant-league')?.value||undefined})});const result=await response.json();if(myAsk!==assistantAskSeq)return;if(isNoAiConnectedError(result,response.status)){const inp=document.querySelector('#assistant-question');if(inp&&!inp.value)inp.value=question;state.messages.push({role:'assistant',connectNotice:true,text:result.error||'Connect your AI to use the assistant.',localCliEnabled:Boolean(assistantProvider.data?.localCliEnabled)});if(assistantProvider.data&&assistantProvider.data.active?.mode!=='none')loadAssistantSession();return;}if(!response.ok)throw new Error(result.error||'Assistant unavailable');state.messages.push({role:'assistant',decision:result.decision,chart:result.charts?.length?result.charts:result.chart,actions:result.actions,text:result.answer,meta:messageMeta(result,reqActive)});if(result.tokens&&assistantProvider.status?.mode==='langchain'){assistantProvider.status={...(assistantProvider.status||{}),tokens:result.tokens};const limits=document.querySelector('#assistant-limits');if(limits&&assistantProvider.phase!=='signed-out')limits.textContent=usageLine(assistantProvider.status)}}catch(error){if(myAsk!==assistantAskSeq)return;state.messages.push({role:'assistant',text:error.message,retryQuestion:question})}finally{if(myAsk===assistantAskSeq){assistantRequest.send('done');if(document.querySelector('#messages'))renderMessages();const current=document.querySelector('#assistant-form button');if(current)current.disabled=false}}}
+ if(question&&assistantRequest.send('ask')){const myAsk=++assistantAskSeq;state.messages.push({role:'user',text:question});renderMessages();const btn=document.querySelector('#assistant-form button');if(btn)btn.disabled=true;const reqActive=assistantProvider.data?.active?{...assistantProvider.data.active}:assistantProvider.status?{mode:assistantProvider.status.mode,provider:assistantProvider.status.activeProvider||assistantProvider.status.provider,model:assistantProvider.status.activeModel??assistantProvider.status.model,effort:assistantProvider.status.activeEffort||assistantProvider.status.thinking}:null;try{const response=await fetch('/api/assistant',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({question,week:Number(document.querySelector('#assistant-week')?.value||state.week),task:document.querySelector('#assistant-task')?.value||'auto',tradeGive:document.querySelector('#assistant-trade-give')?.value.split(',').map(s=>s.trim()).filter(Boolean),tradeReceive:document.querySelector('#assistant-trade-receive')?.value.split(',').map(s=>s.trim()).filter(Boolean),source:document.querySelector('#assistant-source')?.value||'playbook',leagueId:document.querySelector('#assistant-league')?.value||undefined})});const result=await response.json();if(myAsk!==assistantAskSeq)return;if(isNoAiConnectedError(result,response.status)){const inp=document.querySelector('#assistant-question');if(inp&&!inp.value)inp.value=question;state.messages.push({role:'assistant',connectNotice:true,text:result.error||'Connect your AI to use the assistant.',localCliEnabled:Boolean(assistantProvider.data?.localCliEnabled)});if(assistantProvider.data&&assistantProvider.data.active?.mode!=='none')loadAssistantSession();return;}if(!response.ok)throw new Error(result.error||'Assistant unavailable');state.messages.push({role:'assistant',decision:result.decision,chart:result.charts?.length?result.charts:result.chart,actions:result.actions,text:result.answer,meta:messageMeta(result,reqActive)});if(result.tokens&&assistantProvider.status?.mode==='langchain'){assistantProvider.status={...(assistantProvider.status||{}),tokens:result.tokens};const limits=document.querySelector('#assistant-limits');if(limits&&!assistantProviderState.is('signed-out'))limits.textContent=usageLine(assistantProvider.status)}}catch(error){if(myAsk!==assistantAskSeq)return;state.messages.push({role:'assistant',text:error.message,retryQuestion:question})}finally{if(myAsk===assistantAskSeq){assistantRequest.send('done');if(document.querySelector('#messages'))renderMessages();const current=document.querySelector('#assistant-form button');if(current)current.disabled=false}}}
  document.querySelector('#assistant-question')?.focus();}
 function renderMessages(){const el=document.querySelector('#messages');if(!el)return;el.innerHTML=state.messages.map(m=>m.connectNotice?`<div class="chat-message is-connect" data-assistant-connect-notice><strong>Connect your AI</strong><p>${esc(m.localCliEnabled?CONNECT_AI_LOCAL_BODY:CONNECT_AI_HOSTED_BODY)}</p><p class="assistant-meta">Free local answers (comparisons, trending, lineup checks) still work from the box below.</p>${m.localCliEnabled?'<div class="asw-connect-actions"><a class="button small" href="#account" data-nav="account">Open Account</a><button type="button" class="button small" data-asw-refresh>Re-check CLIs</button></div>':''}</div>`:`<div class="chat-message ${m.role==='user'?'user':''}">${decisionCard(m.decision)}${esc(m.text)}${assistantChart(m.chart)}${actionCards(m.actions)}${m.meta?`<small class="assistant-meta">${esc(m.meta)}</small>`:''}${m.retryQuestion?`<br><button class="button small" data-prompt="${esc(m.retryQuestion)}">Retry question</button>`:''}</div>`).join('')+(assistantRequest.is('waiting')?'<p role="status" class="assistant-waiting"><span class="pb-shimmer-text">Thinking… (up to 45 seconds)</span></p>':'');if(el.querySelector('[data-bklit-chart]'))document.dispatchEvent(new Event('gridiron:platform-mounted'));const body=document.querySelector('.drawer-body');if(body&&(state.messages.length||assistantRequest.is('waiting')))body.scrollTop=body.scrollHeight}
 initAssistantUI(()=>renderMessages());
@@ -511,5 +525,5 @@ document.addEventListener('keydown',e=>{const toggle=document.querySelector('#na
 
 document.addEventListener('playbook:data-mode',e=>{state.dataMode=e.detail;writeStore('pb-data-mode',state.dataMode);render()});
 document.addEventListener('playbook:native-week',e=>{state.week=Number(e.detail);render()});
-document.addEventListener('playbook:auth-change',e=>{const authSeq=noteProviderAuthChange(e);++assistantAskSeq;++assistantLoadSeq;state.messages=[];state.assistantContext=null;assistantRequest.send('done');assistantPendingSync=null;assistantProvider.data=null;assistantProvider.status=null;assistantProvider.error='';assistantProvider.notice='';assistantProvider.busy='';assistantActiveMutation=0;if(document.querySelector('#messages'))renderMessages();const sendBtn=document.querySelector('#assistant-form button');if(sendBtn)sendBtn.disabled=false;const nextUser=e.detail?.session?e.detail.session.user:undefined;if(state.drawer==='assistant'){afterProviderQueue(()=>{if(authSeq===providerAuthEpoch()&&state.drawer==='assistant')loadAssistantSession(nextUser)})}});
-document.addEventListener('playbook:assistant-provider-change',e=>{if(e.detail?.source==='drawer'||!e.detail?.providers)return;const evSeq=typeof e.detail.seq==='number'?e.detail.seq:providerMutationSeq();if(evSeq<assistantAppliedSeq)return;if(evSeq<assistantActiveMutation){if(!assistantPendingSync||evSeq>=assistantPendingSync.seq)assistantPendingSync={providers:e.detail.providers,seq:evSeq};return}++assistantLoadSeq;assistantAppliedSeq=evSeq;assistantPendingSync=null;assistantProvider.data=e.detail.providers;assistantProvider.status=statusFromProviders(e.detail.providers,e.detail.status||assistantProvider.status);assistantProvider.phase='ready';assistantProvider.error='';assistantProvider.notice='';paintAssistantProvider()});
+document.addEventListener('playbook:auth-change',e=>{const authSeq=noteProviderAuthChange(e);++assistantAskSeq;++assistantLoadSeq;state.messages=[];state.assistantContext=null;assistantRequest.send('done');assistantPendingSync=null;assistantProvider.data=null;assistantProvider.status=null;assistantProvider.error='';assistantProvider.notice='';assistantActiveMutation=0;assistantProviderState.send('reset');if(document.querySelector('#messages'))renderMessages();const sendBtn=document.querySelector('#assistant-form button');if(sendBtn)sendBtn.disabled=false;const nextUser=e.detail?.session?e.detail.session.user:undefined;if(state.drawer==='assistant'){afterProviderQueue(()=>{if(authSeq===providerAuthEpoch()&&state.drawer==='assistant')loadAssistantSession(nextUser)})}});
+document.addEventListener('playbook:assistant-provider-change',e=>{if(e.detail?.source==='drawer'||!e.detail?.providers)return;const evSeq=typeof e.detail.seq==='number'?e.detail.seq:providerMutationSeq();if(evSeq<assistantAppliedSeq)return;if(evSeq<assistantActiveMutation){if(!assistantPendingSync||evSeq>=assistantPendingSync.seq)assistantPendingSync={providers:e.detail.providers,seq:evSeq};return}++assistantLoadSeq;assistantAppliedSeq=evSeq;assistantPendingSync=null;assistantProvider.data=e.detail.providers;assistantProvider.status=statusFromProviders(e.detail.providers,e.detail.status||assistantProvider.status);assistantProvider.error='';assistantProvider.notice='';assistantProviderState.send('sync')});

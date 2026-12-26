@@ -2,7 +2,7 @@ import { specialScore, leagueFormat, formatFromConfig, leagueLimits } from './le
 import { randomUUID, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
-import { DRAFT, CLAIM, REPORT, next, draftPhase, onClock } from './lifecycles.mjs';
+import { DRAFT, CLAIM, REPORT, SEASON, next, can, draftPhase, seasonPhase, onClock } from './lifecycles.mjs';
 
 const gzipAsync = promisify(gzip);
 
@@ -348,7 +348,8 @@ export function createLeagueEngine(db, h) {
           (p) => index.has(p) && !taken.has(p),
         );
         if (available) return pick(league, d, available, true);
-        d.stalled = true;
+        d.status = next(DRAFT, d.status, 'stall');
+        delete d.stalled;
         await saveDraft(league, d);
         await notify(
           [(await one('SELECT owner_id FROM leagues WHERE id=?', league)).owner_id],
@@ -588,6 +589,7 @@ export function createLeagueEngine(db, h) {
             : final.away
         : null;
     const format = formatFromConfig(row.format_config);
+    const phase = seasonPhase(row, { hasFinal: Boolean(final && final.stage === 'FINAL') });
     const base = {
       league: row.s_league,
       year: row.year,
@@ -595,6 +597,7 @@ export function createLeagueEngine(db, h) {
       teams,
       playoffs: row.playoffs,
       archived: row.archived,
+      phase,
       format,
       limits: leagueLimits({ settings: row.settings, format }),
       champion,
@@ -938,7 +941,7 @@ export function createLeagueEngine(db, h) {
   async function createSeason({ id, user, manager, payload }) {
     manager();
     await noDraft(id);
-    if (await one('SELECT 1 FROM seasons WHERE league=?', id)) fail(409, 'Season already exists');
+    next(SEASON, seasonPhase(await one('SELECT * FROM seasons WHERE league=?', id)), 'create', 'Season already exists');
     const teams = await members(id);
     if (teams.length < 2) fail(409, 'At least two teams are required');
     const weeks = integer(payload.weeks, 1, 16),
@@ -964,15 +967,20 @@ export function createLeagueEngine(db, h) {
   async function importStats({ id, user, manager, payload }) {
     manager();
     const s = await one('SELECT * FROM seasons WHERE league=?', id);
-    if (!s || s.archived)
-      fail(409, 'An open season is required', s?.archived ? 'CONFLICT_LOCKED' : 'CONFLICT');
+    const phase = seasonPhase(s);
+    if (!can(SEASON, phase, 'importRegular') && !can(SEASON, phase, 'importPlayoff'))
+      fail(409, 'An open season is required', phase === 'ARCHIVED' ? 'CONFLICT_LOCKED' : 'CONFLICT');
     const week = integer(
       payload.week,
       1,
       s.weeks + (s.playoffs === 4 ? 2 : s.playoffs === 2 ? 1 : 0),
     );
-    if (s.playoffs && week <= s.weeks)
-      fail(409, 'Regular-season imports freeze once playoffs are seeded');
+    next(
+      SEASON,
+      phase,
+      week <= s.weeks ? 'importRegular' : 'importPlayoff',
+      'Regular-season imports freeze once playoffs are seeded',
+    );
     if (!await one('SELECT 1 FROM matchups WHERE league=? AND week=?', id, week))
       fail(409, 'No matchups scheduled for this week');
     const provider = text(payload.provider, 100),
@@ -1030,12 +1038,14 @@ export function createLeagueEngine(db, h) {
   async function activateStats({ id, user, manager, payload }) {
     manager();
     const s = await one('SELECT * FROM seasons WHERE league=?', id);
-    if (!s || s.playoffs || s.archived)
-      fail(
-        409,
-        'Cannot revise a seeded or archived season',
-        s?.archived ? 'CONFLICT_LOCKED' : 'CONFLICT',
-      );
+    const phase = seasonPhase(s);
+    next(
+      SEASON,
+      phase,
+      'activateStats',
+      'Cannot revise a seeded or archived season',
+      phase === 'ARCHIVED' ? 'CONFLICT_LOCKED' : 'CONFLICT',
+    );
     const batch = await one(
       'SELECT * FROM stat_imports WHERE id=? AND league=?',
       String(payload.id || ''),
@@ -1049,17 +1059,19 @@ export function createLeagueEngine(db, h) {
   async function setPlayoffs({ id, user, manager, payload }) {
     manager();
     const view = await seasonView(id, { includeStats: false });
-    if (!view || view.playoffs || view.archived)
+    const phase = seasonPhase(view);
+    if (!can(SEASON, phase, 'seed2'))
       fail(
         409,
         'Playoffs already seeded or season missing/archived',
-        view?.archived ? 'CONFLICT_LOCKED' : 'CONFLICT',
+        phase === 'ARCHIVED' ? 'CONFLICT_LOCKED' : 'CONFLICT',
       );
     if (view.schedule.some((g) => g.homeScore === null || g.awayScore === null))
       fail(409, 'Every regular-season matchup needs completed sourced scoring');
     const n = integer(payload.teams, 2, 4);
     if (![2, 4].includes(n) || n > view.teams.length || view.weeks + (n === 4 ? 2 : 1) > 18)
       fail(400, 'Use two or four playoff teams within 18 weeks');
+    next(SEASON, phase, n === 4 ? 'seed4' : 'seed2');
     const seeds = view.standings.slice(0, n);
     for (let i = 0; i < n / 2; i++)
       await run(
@@ -1076,8 +1088,10 @@ export function createLeagueEngine(db, h) {
   async function advancePlayoffs({ id, user, manager }) {
     manager();
     const v = await seasonView(id, { includeStats: false });
+    const phase = seasonPhase(v, { hasFinal: Boolean(v?.schedule?.some((g) => g.stage === 'FINAL')) });
     if (!v || v.playoffs !== 4 || v.archived)
-      fail(409, 'A four-team playoff is required', v?.archived ? 'CONFLICT_LOCKED' : 'CONFLICT');
+      fail(409, 'A four-team playoff is required', phase === 'ARCHIVED' ? 'CONFLICT_LOCKED' : 'CONFLICT');
+    next(SEASON, phase, 'advance', 'Complete semifinals first; final may already exist');
     const semis = v.schedule.filter((g) => g.stage === 'PLAYOFF' && g.week === v.weeks + 1);
     if (
       semis.length !== 2 ||
@@ -1116,17 +1130,18 @@ export function createLeagueEngine(db, h) {
         409,
         'Resolve pending claims, waiver deadlines and active trade offers before archiving',
       );
-    if (
-      !view ||
-      view.archived ||
-      (view.playoffs === 4 && !view.schedule.some((g) => g.stage === 'FINAL')) ||
-      view.schedule.some((g) => g.homeScore === null || g.awayScore === null)
-    )
-      fail(
-        409,
-        'Complete every matchup before archiving',
-        view?.archived ? 'CONFLICT_LOCKED' : 'CONFLICT',
-      );
+    const phase = seasonPhase(view, {
+      hasFinal: Boolean(view?.schedule?.some((g) => g.stage === 'FINAL')),
+    });
+    next(
+      SEASON,
+      phase,
+      'archive',
+      'Complete every matchup before archiving',
+      phase === 'ARCHIVED' ? 'CONFLICT_LOCKED' : 'CONFLICT',
+    );
+    if (view.schedule.some((g) => g.homeScore === null || g.awayScore === null))
+      fail(409, 'Complete every matchup before archiving', 'CONFLICT');
     await run('UPDATE seasons SET archived=1 WHERE league=?', id);
     await audit(user.id, 'season.archive', { league: id });
   }
@@ -1134,9 +1149,14 @@ export function createLeagueEngine(db, h) {
   async function rollOverSeason({ id, league, user, manager, payload }) {
     manager();
     const season = await one('SELECT * FROM seasons WHERE league=?', id);
-    if (!season?.archived) fail(409, 'Archive this season first');
-    if (await one('SELECT 1 FROM season_rollovers WHERE previous=?', id))
-      fail(409, 'A next-season league already exists');
+    const rolledOver = Boolean(await one('SELECT 1 FROM season_rollovers WHERE previous=?', id));
+    const phase = seasonPhase(season, { rolledOver });
+    next(
+      SEASON,
+      phase,
+      'rollover',
+      phase === 'ROLLED_OVER' ? 'A next-season league already exists' : 'Archive this season first',
+    );
     const year = integer(payload.year, season.year + 1, 2100),
       nextId = randomUUID(),
       settings = JSON.parse(league.settings);

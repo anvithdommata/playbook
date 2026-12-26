@@ -1,5 +1,6 @@
 import {dataPath} from './data-path.mjs';
 import {readFile} from 'node:fs/promises';
+import {createCachedSource} from './cached-source.mjs';
 
 const statKeys={passYards:'pass_yd',passTD:'pass_td',interceptions:'pass_int',passAttempts:'pass_att',passCompletions:'pass_cmp',rushYards:'rush_yd',rushTD:'rush_td',rushAttempts:'rush_att',receptions:'rec',receiveYards:'rec_yd',receiveTD:'rec_td',targets:'rec_tgt',fumblesLost:'fum_lost',fumbles:'fum',twoPoint:'pass_2pt',gamesPlayed:'gp',offensiveSnaps:'off_snp'};
 const finite=value=>Number.isFinite(value)?value:null;
@@ -13,17 +14,32 @@ const failure=(status,message)=>Object.assign(Error(message),{status});
 const byIdentity=(row,id,season,week=null)=>row&&String(row.player_id)===String(id)&&Number(row.season)===season&&row.season_type==='regular'&&(week===null?row.week===null:Number(row.week)===week);
 
 export function createPlayerResearch({db,footballFeed,fetcher=fetch,readPlayerMap=async()=>JSON.parse(await readFile(dataPath('sleeper-player-map.json'),'utf8')),now=()=>Date.now()}={}){
- const cache=new Map(),pending=new Map();let playerMap=null,mapReadAt=0;
+ const sources=new Map(),maxSources=500;
+ const directorySource=createCachedSource({load:()=>readPlayerMap(),ttl:()=>60000,now});
  async function getJson(url,ttl){
-  const old=cache.get(url);if(old&&now()-old.time<ttl)return old;
-  if(pending.has(url))return pending.get(url);
-  const request=(async()=>{try{
-   const response=await fetcher(url,{signal:AbortSignal.timeout(10000)});if(!response.ok)throw Error('Provider returned '+response.status);
-   const result={data:await response.json(),time:now(),asOf:new Date(now()).toISOString(),stale:false};cache.set(url,result);return result;
-  }catch{if(old)return {...old,stale:true};throw Error('Public research source unavailable')}finally{pending.delete(url)}})();
-  pending.set(url,request);return request;
+  let cached=sources.get(url);
+  if(!cached){
+   if(sources.size>=maxSources)sources.delete(sources.keys().next().value);
+   cached=createCachedSource({
+    load:async()=>{
+     const response=await fetcher(url,{signal:AbortSignal.timeout(10000)});
+     if(!response.ok)throw Error('Provider returned '+response.status);
+     return {data:await response.json(),asOf:new Date(now()).toISOString()};
+    },
+    ttl:()=>ttl,
+    now,
+   });
+   sources.set(url,cached);
+  }
+  const snap=await cached.get();
+  if(snap.data)return {data:snap.data.data,asOf:snap.data.asOf,stale:snap.status==='stale'};
+  throw Error('Public research source unavailable');
  }
- async function directory(){if(playerMap&&now()-mapReadAt<60000)return playerMap;playerMap=await readPlayerMap();mapReadAt=now();return playerMap}
+ async function directory(){
+  const snap=await directorySource.get();
+  if(snap.data)return snap.data;
+  throw snap.error||Error('Player directory unavailable');
+ }
  return {async get(id,{season,week}={}){
   if(!Number.isInteger(season)||season<2000||season>2100||!Number.isInteger(week)||week<1||week>18)throw failure(400,'Choose a regular-season year and week');
   if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,60}$/.test(id))throw failure(404,'Player not found');

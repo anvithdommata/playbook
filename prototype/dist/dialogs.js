@@ -1,7 +1,9 @@
 // Reusable Option E in-app modal dialogs (replaces native confirm() and prompt()).
 // Uses native <dialog> with modal backdrop, keyboard Escape/Enter support, >=40px tap targets,
 // focus restoration to the trigger on close, and data-motion="off" safety.
+import { machine } from './state-machine.js';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const DIALOG = { open: { confirm: 'closing', cancel: 'closing', replace: 'replacing' }, closing: { closed: 'closed' }, replacing: { closed: 'closed' }, closed: {} };
 
 let activeCancel = null;
 
@@ -29,14 +31,13 @@ function openDialog({ title, message = '', bodyHtml = '', confirmLabel = 'Confir
       </div>
     </form>`;
 
-    let settled = false;
-    let suppressFocusRestore = false;
+    const dialogState = machine('open', DIALOG);
     let resultValue;
     const cancelFallback = onSubmit ? null : false;
-    const cleanupAndResolve = () => {
+    const finalize = (restoreFocus) => {
       if (activeCancel === cancelCurrent) activeCancel = null;
       d.remove();
-      if (!suppressFocusRestore) {
+      if (restoreFocus) {
         setTimeout(() => {
           if (returnFocus && returnFocus.isConnected && !returnFocus.disabled) {
             returnFocus.focus({ preventScroll: true });
@@ -45,40 +46,42 @@ function openDialog({ title, message = '', bodyHtml = '', confirmLabel = 'Confir
       }
       resolve(resultValue);
     };
-    const finish = (value, suppressFocus = false) => {
-      if (settled) return;
-      settled = true;
-      suppressFocusRestore = suppressFocus;
+    const finish = (event, value) => {
+      if (!dialogState.send(event)) return;
       resultValue = value;
       if (activeCancel === cancelCurrent) activeCancel = null;
       if (d.open) d.close();
-      else cleanupAndResolve();
+      else {
+        const restore = dialogState.is('closing');
+        if (dialogState.send('closed')) finalize(restore);
+      }
     };
-    const cancelCurrent = (suppressFocus = false) => finish(cancelFallback, suppressFocus);
+    const cancelCurrent = (replacing = false) => finish(replacing ? 'replace' : 'cancel', cancelFallback);
     activeCancel = cancelCurrent;
 
     d.addEventListener('close', () => {
-      if (!settled) {
-        settled = true;
+      if (dialogState.is('open')) {
+        dialogState.send('cancel');
         resultValue = cancelFallback;
       }
-      cleanupAndResolve();
+      const restore = dialogState.is('closing');
+      if (dialogState.send('closed')) finalize(restore);
     }, { once: true });
 
     d.addEventListener('cancel', e => {
       e.preventDefault();
-      finish(onSubmit ? null : false);
+      finish('cancel', cancelFallback);
     });
 
     d.addEventListener('click', e => {
       if (e.target.closest('[data-dialog-cancel]')) {
-        finish(onSubmit ? null : false);
+        finish('cancel', cancelFallback);
         return;
       }
       if (e.target === d) {
         const r = d.getBoundingClientRect();
         if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
-          finish(onSubmit ? null : false);
+          finish('cancel', cancelFallback);
         }
       }
     });
@@ -86,12 +89,12 @@ function openDialog({ title, message = '', bodyHtml = '', confirmLabel = 'Confir
     d.querySelector('form').addEventListener('submit', e => {
       e.preventDefault();
       if (!onSubmit) {
-        finish(true);
+        finish('confirm', true);
         return;
       }
       const errNode = d.querySelector('.saved-dialog-error');
       const out = onSubmit(d, errNode);
-      if (out !== undefined) finish(out);
+      if (out !== undefined) finish('confirm', out);
     });
 
     document.body.append(d);
