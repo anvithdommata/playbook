@@ -115,12 +115,15 @@ export function spawnCli(cli, args, { spawn: launch = spawn, ...opts } = {}) {
 function execute(cli, args, timeoutMs, opts, input) {
   return new Promise((resolve, reject) => {
     const windows = process.platform === 'win32';
-    const child = spawnCli(cli, args, { ...opts, detached: !windows, stdio: ['pipe', 'pipe', 'pipe'] });
+    const { signal, ...options } = opts;
+    signal?.throwIfAborted();
+    const child = spawnCli(cli, args, { ...options, detached: !windows, stdio: ['pipe', 'pipe', 'pipe'] });
     let settled = false;
     const stop = error => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       let killed = false;
       const killChild = () => {
         if (killed) return;
@@ -158,6 +161,8 @@ function execute(cli, args, timeoutMs, opts, input) {
     const timer = setTimeout(() => stop(Object.assign(new Error('CLI timeout'), {
       name: 'TimeoutError',
     })), timeoutMs);
+    const abort = () => stop(signal.reason);
+    signal?.addEventListener('abort', abort, { once: true });
     timer.unref?.();
     const output = { stdout: '', stderr: '' };
     for (const [stream, limit] of [['stdout', 2 * 1024 * 1024], ['stderr', 65536]]) {
@@ -174,6 +179,7 @@ function execute(cli, args, timeoutMs, opts, input) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       if (error) reject(error);
       else resolve({ code, ...output });
     };
@@ -324,7 +330,7 @@ function parseOutput(entry, { code, stdout, stderr }) {
   } };
 }
 
-export async function callCliProvider(selection, { system, user, timeoutMs = 45000 }, deps = defaults) {
+export async function callCliProvider(selection, { system, user, signal, timeoutMs = 45000 }, deps = defaults) {
   const entry = validateCli(selection);
   if (!isLocalCliEnabled(deps.env)) fail(403, 'Local CLI providers are disabled.');
   const cli = (deps.resolve || resolveCli)(entry.cli, deps);
@@ -334,7 +340,7 @@ export async function callCliProvider(selection, { system, user, timeoutMs = 450
     const args = await argumentsFor(selection, system, timeoutMs, dir);
     const input = entry.id === 'agy' ? 'System instructions:\n' + system + '\n\n' + user : user;
     const output = await execute(cli, args, timeoutMs, {
-      cwd: dir, env: cliEnv(entry.id, deps.env), spawn: deps.spawn,
+      cwd: dir, signal, env: cliEnv(entry.id, deps.env), spawn: deps.spawn,
     }, input);
     return parseOutput(entry, output);
   } catch (error) {
