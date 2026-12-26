@@ -10,7 +10,20 @@ export async function createCatalogIndex(db){
   snapshot=Object.freeze(Object.fromEntries(positions));
   snapshotJson=JSON.stringify(snapshot);
  };
+ let version,check,nextCheck=0;
+ async function refresh(){
+  const row=await db.one('SELECT max(id) AS version FROM catalog_versions');
+  if(row.version!==version){
+   index.add(await db.all('SELECT id,position FROM player_catalog'));
+   version=row.version;
+  }
+  nextCheck=Date.now()+1000;
+ }
  const index={
+  refresh(force=false){
+   if(!force&&Date.now()<nextCheck)return;
+   return check??=refresh().finally(()=>{check=null});
+  },
   has:id=>positions.has(id),
   position:id=>positions.get(id),
   all:()=>{if(!snapshot)rebuild();return snapshot;},
@@ -21,7 +34,7 @@ export async function createCatalogIndex(db){
    snapshot=null;snapshotJson=null;
   }
  };
- index.add(await db.all('SELECT id,position FROM player_catalog'));
+ await index.refresh();
  indexes.set(db,index);
  return index;
 }

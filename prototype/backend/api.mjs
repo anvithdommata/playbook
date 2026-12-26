@@ -956,6 +956,8 @@ export async function createApi(
       const now = Date.now();
       const token = cookieSessionRe.exec(req.headers.cookie || '')?.[1];
       await rateLimit(req, route, now, token);
+      if (route.startsWith('/api/leagues') || route.startsWith('/api/assistant') || route === '/api/admin/catalog')
+        await index.refresh(method === 'POST');
       const researchRoute = playerResearchRoute.exec(route);
       if (researchRoute && method === 'GET') {
         if ([...url.searchParams.keys()].some((k) => !['season', 'week'].includes(k)))
@@ -1051,6 +1053,7 @@ export async function createApi(
         await run('DELETE FROM sessions WHERE expires<=? OR last_seen<=?', now, now - idleMs);
         nextPurge = now + 60000;
       }
+      await index.refresh();
       await engine.tick();
       workerState = 'healthy';
     } catch (error) {
