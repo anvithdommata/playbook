@@ -8,7 +8,7 @@ use std::cell::{Cell,RefCell};
 use serde_json::{json,Value};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::Element;
-use crate::api::{api_get,api_post,by_id,query_selector};
+use crate::api::{api_get,api_post,by_id,id_of,query_selector};
 use crate::saved::util::*;
 use crate::state::{AssistantRequestState as Request, OverlayState, SharedState};
 use switcher::DRAWER;
@@ -49,7 +49,7 @@ pub fn open_assistant_drawer(state:&SharedState,question:Option<&str>){
         let Some(root)=by_id("drawer-root") else{return};
         crate::shell::close_modal(false);
         RETURN.set(active_element());
-        state.borrow_mut().overlay=OverlayState::DrawerAssistant{return_focus:None};
+        state.borrow_mut().overlay=OverlayState::DrawerAssistant;
         let league=query_selector("#saved-fantasy-page, #league-workspace").map(|el|data(&el,"league")).unwrap_or_default();
         let league_option=when(!league.is_empty(),format!(r#"<option value="{}" selected>Selected saved league</option>"#,esc(&league)));
         let week=value_at("#saved-week, #native-week").and_then(|s|s.parse::<u8>().ok()).unwrap_or_else(||state.borrow().workspace.active_week());
@@ -163,7 +163,7 @@ pub fn start(state:&SharedState){
         let Some(t)=target_element(&e) else{return};
         account::on_change(&t);
         switcher::on_change(&t);
-        if t.id()=="assistant-task"{if let Some(fields)=by_id("assistant-trade-fields"){set_hidden(&fields,value_of(&t)!="trade_calculator");}}
+        if id_of(&t)=="assistant-task"{if let Some(fields)=by_id("assistant-trade-fields"){set_hidden(&fields,value_of(&t)!="trade_calculator");}}
     });
     let s=state.clone();
     on_document("click",move|e|{
@@ -181,7 +181,7 @@ pub fn start(state:&SharedState){
     });
     let s=state.clone();
     on_document("submit",move|e|{
-        if target_element(&e).is_some_and(|el|el.id()=="assistant-form"){
+        if target_element(&e).is_some_and(|el|id_of(&el)=="assistant-form"){
             e.prevent_default();
             if s.borrow().assistant_request!=Request::Idle{return}
             if let Some(input)=by_id("assistant-question"){

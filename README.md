@@ -4,7 +4,7 @@
 
 A mobile-first fantasy football website with its own league engine, an AI assistant that can analyse
 *and* make roster moves (only after you confirm), and live NFL data — built as a full-stack system
-with a Node API, Postgres, and a vanilla-JS front end.
+with a Rust API, Postgres, and a Rust/WebAssembly front end.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/landing-dark.png">
@@ -42,12 +42,14 @@ switched on and nothing exists in AWS. Design, trade-offs and limits: [research/
 - **Redis can disappear.** It holds the cache, rate limits, job queue and live-draft messages, all of which can be rebuilt.
 - **Live drafts** use WebSockets, with Redis passing each saved pick to every server.
 
-- **No framework on the server**: plain `node:http`, `node:crypto` and `pg`. Authorization is checked per route; every mutation requires a same-origin JSON request.
-- **Postgres, two ways**: a real server through a capped connection pool when `DATABASE_URL` is set, or the same engine embedded in the app (PGlite) for local use, so there is nothing to install. Rules that must hold under competition (waivers, picks, joins) run in a transaction that takes a per-league lock.
-- **Explicit state machines everywhere state matters** — server lifecycles in `backend/lifecycles.mjs`, UI flows (onboarding, bottom sheet, assistant, live polling) via `dist/state-machine.js`.
-- **The model never writes a request.** It may only suggest a change in plain terms; `backend/assistant-actions.mjs` resolves names to real players, checks ownership, slot eligibility, locks, FAAB and league rules, then builds the exact request. A stale suggestion is rejected by an optimistic-concurrency check.
+- **Rust end to end**: an Axum server, shared rules in `playbook-core`, and a browser app compiled to WebAssembly. Motion and charts stay in TypeScript. Authorization is checked per route; every mutation requires a same-origin JSON request.
+- **Two databases, one set of queries**: Postgres through a capped connection pool when `DATABASE_URL` is set, or an embedded SQLite file for local use, so there is nothing to install. Rules that must hold under competition (waivers, picks, joins) run in a transaction that takes a per-league lock.
+- **Explicit state machines everywhere state matters** — server lifecycles and UI flows (onboarding, bottom sheet, assistant, live polling) are Rust enums, mostly in `playbook-core/src/state_machines.rs`.
+- **The model never writes a request.** It may only suggest a change in plain terms; the server's `assistant_service` resolves names to real players, checks ownership, slot eligibility, locks, FAAB and league rules, then builds the exact request. A stale suggestion is rejected by an optimistic-concurrency check.
 
 ## Load tests
+
+Measured on the earlier Node server. The Rust server has not been load tested yet.
 
 Simulated users on one PC with k6, so there is no internet delay in these times. Data: 10,000 users in 830 leagues.
 
@@ -75,13 +77,12 @@ Two servers handle about 1,500 requests/s before Postgres becomes the limit. All
 
 ```bash
 cd prototype
-npm ci
 cp .env.example .env.local      # optional local configuration
-node server.mjs                 # http://127.0.0.1:4173
+cargo run -p playbook-server    # http://127.0.0.1:4173
 ```
 
 The sample league works with no keys. Create an account in the app; for local testing, verify it with
-`node scripts/manage-account.mjs verify-local you@example.com`.
+`cargo run -p playbook-helper -- verify-local you@example.com`.
 
 To run the whole system (load balancer, three app servers, two workers, Redis, Postgres, monitoring) with Docker on Windows:
 
@@ -95,28 +96,30 @@ Kubernetes, backups and recovery: [prototype/infra/README.md](prototype/infra/RE
 ## Tests
 
 ```bash
-npm run check          # syntax + static checks
-npm run check:api      # API, auth gates, trending, cached sources
-npm run check:engine   # drafts, waivers, trades, lifecycles
-npm run check:assistant
-npm run check:ui
-npm run check:postgres # two app servers racing on a real Postgres (needs TEST_DATABASE_URL)
+npm ci
+npm run check          # Rust tests, Clippy, Yahoo collector and browser tests
+npm run test:browser   # browser tests only (needs Chrome)
+npm run build          # rebuild dist/ (needs the wasm32 target and wasm-bindgen)
 ```
 
-More than 50 test files cover the API, league engine, identity/MFA, backups, assistant (with fake models — no
-provider calls), UI rendering and state machines. Browser tests (`*.browser.test.mjs`) need Chrome.
+The tests cover the API, league engine, identity/MFA, databases, the assistant (with fake models, so no provider
+calls) and state machines. Postgres tests need a database URL and are skipped without one.
 
 ## Repository layout
 
 ```
 prototype/
-  server.mjs          HTTP server + static files
-  backend/            API, league engine, lifecycles, assistant, identity, data sources
-  dist/               the web app (ES modules, CSS, fonts)
-  src/                chart components (Bklit) built into dist/charts.js
+  crates/
+    playbook-core/    league rules, scoring, state machines, assistant planning
+    playbook-db/      SQLite and Postgres storage, migrations
+    playbook-server/  HTTP and WebSocket server, league engine, assistant, feeds, workers
+    playbook-helper/  account and database commands; connects your own AI plan to the site
+    playbook-web/     the browser app, compiled to WebAssembly
+  src/                motion and chart code (TypeScript, Bklit)
+  dist/               the built web app the server delivers
+  tests/              browser and script tests
+  scripts/            builds and the optional Yahoo collector
   load/               load tests and their results
-  helper/             connects your own AI plan to the site
-  scripts/            account management, backups, browser checks
   infra/              load balancer, Kubernetes, monitoring, backups, Terraform for AWS (never launched)
 research/             product and design notes, system design
 docs/screenshots/     images used in this README

@@ -8,7 +8,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, HtmlFormElement, HtmlInputElement};
 use wasm_bindgen::JsCast;
 
-use crate::api::{api_get, api_post, by_id, dispatch_custom_event, now_ms, query_selector, ApiError};
+use crate::api::{api_get, api_post, by_id, id_of, dispatch_custom_event, now_ms, query_selector, ApiError};
 use crate::shell::open_confirm_dialog;
 
 use super::engine::{self, show_message, Section};
@@ -320,7 +320,7 @@ pub fn on_change(target: &Element) {
         });
         return;
     }
-    match target.id().as_str() {
+    match id_of(target).as_str() {
         "native-week" => {
             if let Ok(week) = value_of(target).parse::<u8>() {
                 WEEK.set(week);
@@ -351,7 +351,7 @@ fn form_body(ws: &Workspace, action: &str, form: &HtmlFormElement) -> Result<Val
             let filled = body.as_object().into_iter().flatten().filter(|(slot, id)| slots.has(slot) && id.yes());
             let lineup: Value = filled.map(|(slot, id)| json!({"slot": slot, "player": id})).collect();
             let mut expected = ws.data.at("lineup").list().to_vec();
-            Names::new().sort_by(&mut expected, "player");
+            Names::default().sort_by(&mut expected, "player");
             body["expected"] = json!(expected);
             body["week"] = json!(ws.week);
             body["lineup"] = lineup;

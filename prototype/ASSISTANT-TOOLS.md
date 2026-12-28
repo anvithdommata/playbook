@@ -1,6 +1,6 @@
 # Read-only assistant tools
 
-The application runs a bounded, server-selected LangChain tool pipeline rather
+The application runs a bounded, server-selected tool pipeline rather
 than an autonomous agent loop. A question uses at most one model invocation;
 there are no model-initiated arbitrary URLs, external shell commands or writes.
 
@@ -45,12 +45,11 @@ news scraping or LLM loop was started.
 
 ## Checks
 
-`npm run check:assistant` includes `assistant-tools.test.mjs`: real LangChain tool
-execution against an isolated in-memory database, member isolation, private-data
-exclusion, eligible-swap arithmetic, year/week mismatch handling, missing values,
-card escaping and unchanged roster data. Provider invocation is a test double;
+`cargo test -p playbook-core -p playbook-server -p playbook-helper` covers routing,
+comparisons, eligible-swap arithmetic, missing values, prompts and replies against
+answers saved from the Node version, plus the CLI restrictions. Providers are fakes;
 these checks make no external model calls.
 
-Relevant files: backend/assistant.mjs, backend/assistant-system.mjs,
-backend/assistant-tools.mjs, dist/assistant-cards.js, dist/app.js,
-dist/league-workspace.js, dist/workspace.css and assistant-tools.test.mjs.
+Relevant files: `crates/playbook-core/src/assistant.rs`,
+`crates/playbook-server/src/assistant_service.rs` and `assistant_service/`, and
+`crates/playbook-web/src/assistant/`.

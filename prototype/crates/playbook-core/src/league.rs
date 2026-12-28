@@ -442,6 +442,26 @@ pub fn check_lineup(starters: &[LineupCheckSlot], week: u8) -> Vec<LineupCheckIs
     alerts
 }
 
+/// Recheck both owners and both roster limits at acceptance time, before moving any players.
+pub fn validate_trade_rosters(
+    sender: &[String],
+    recipient: &[String],
+    give: &[String],
+    take: &[String],
+    limit: usize,
+) -> Result<(), crate::TransitionError> {
+    if give.iter().any(|p| !sender.contains(p))
+        || take.iter().any(|p| !recipient.contains(p))
+        || sender.len() + take.len() > limit + give.len()
+        || recipient.len() + give.len() > limit + take.len()
+    {
+        return Err(crate::TransitionError::conflict(
+            "Ownership or roster limits changed",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,24 +675,4 @@ mod tests {
             .any(|i| i.message == "Bye Guy is on bye in week 9"));
         assert!(!issues.iter().any(|i| i.message.contains("Healthy")));
     }
-}
-
-/// Recheck both owners and both roster limits at acceptance time, before moving any players.
-pub fn validate_trade_rosters(
-    sender: &[String],
-    recipient: &[String],
-    give: &[String],
-    take: &[String],
-    limit: usize,
-) -> Result<(), crate::TransitionError> {
-    if give.iter().any(|p| !sender.contains(p))
-        || take.iter().any(|p| !recipient.contains(p))
-        || sender.len() + take.len() > limit + give.len()
-        || recipient.len() + give.len() > limit + take.len()
-    {
-        return Err(crate::TransitionError::conflict(
-            "Ownership or roster limits changed",
-        ));
-    }
-    Ok(())
 }

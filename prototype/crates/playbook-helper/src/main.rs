@@ -8,7 +8,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use playbook_db::legacy_import::import_legacy_sqlite;
 use playbook_db::migrations::migrate;
 use playbook_db::{Db, DbTarget, MigrationsMode};
-use playbook_helper::admin_ops::{self, AccountAction, BackupContents};
+use playbook_helper::admin_ops::{self, AccountAction, BackupContents, NflData};
 use playbook_helper::helper_client::run_helper;
 
 #[derive(Parser)]
@@ -36,6 +36,9 @@ enum Command {
     ImportSqlite { old_file: PathBuf },
     /// Load the saved Sleeper player directory into the player catalog.
     SyncPlayerCatalog,
+    /// Bring in shared NFL data now: a model forecast, or the stats of finished weeks.
+    #[command(subcommand)]
+    SyncNfl(NflData),
 }
 
 fn text(error: impl ToString) -> String {
@@ -104,6 +107,12 @@ async fn run(command: Command) -> Result<(), String> {
             let done = admin_ops::sync_player_catalog(&db, &directory, "", now).await;
             db.close().await;
             println!("{}", done?);
+        }
+        Command::SyncNfl(data) => {
+            let db = open().await?;
+            let done = admin_ops::sync_nfl(&db, playbook_server::cache_feeds::http_fetcher(), &data, |line| println!("{line}")).await;
+            db.close().await;
+            done?;
         }
     }
     Ok(())

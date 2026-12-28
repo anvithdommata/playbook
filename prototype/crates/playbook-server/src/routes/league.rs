@@ -52,7 +52,7 @@ async fn read(ctx: &Ctx, user: &str, league: &str, action: &str) -> Result<Reply
         "waiver-deadline" => service.get_waiver_deadline(league, user).await?,
         "workspace" => {
             let week = number_or(ctx.query("week"), 1.0);
-            let week = js::integer(week, 1, 18).ok_or_else(|| ApiErr::bad_request("Choose a week from 1 to 18"))?;
+            let week = js::integer(week, 1, 18).ok_or_else(|| ApiErr::bad_request("Week must be 1–18"))?;
             service.workspace_view(league, user, week).await?
         }
         "messages" => {
@@ -72,12 +72,12 @@ async fn read(ctx: &Ctx, user: &str, league: &str, action: &str) -> Result<Reply
     };
     // The league service carries the full rules. The browser exposes only two limits here,
     // keeping rosterLimit and reserveCountsTowardRosterLimit on the format itself.
-    if matches!(action,"season"|"workspace") {
+    if matches!(action,"season"|"season-export"|"workspace") {
         if let Some(limits) = value.get_mut("limits").and_then(Value::as_object_mut) {
             limits.retain(|k,_| matches!(k.as_str(),"maxTeams"|"rosterSize"));
         }
     }
-    if action == "season" {
+    if matches!(action,"season"|"season-export") {
         if let Some(games) = value.get_mut("schedule").and_then(Value::as_array_mut) {
             for game in games { game["league"] = Value::from(league); }
         }
@@ -99,43 +99,49 @@ fn number_or(value: Option<String>, fallback: f64) -> f64 {
 
 async fn write(ctx: &Ctx, user: &str, league: &str, action: &str, body: &Value) -> Result<Reply, ApiErr> {
     let service = &ctx.app.service;
-    let mut status = 200;
-    let value = match action {
-        "roster-format" => service.set_roster_format(league, user, body).await?,
-        "reserve-authorize" => service.authorize_reserve(league, user, body).await?,
-        "draft-start" => service.draft_start(league, user, body).await?,
-        "draft-pick" => service.draft_pick(league, user, body).await?,
-        "draft-control" => service.draft_control(league, user, body).await?,
-        "draft-queue" => service.draft_queue(league, user, body).await?,
-        "season-create" => service.season_create(league, user, body).await?,
-        "stat-import" => service.stat_import(league, user, body).await?,
-        "stat-activate" => service.stat_activate(league, user, body).await?,
-        "playoffs" => service.seed_playoffs(league, user, body).await?,
-        "playoff-advance" => service.advance_playoffs(league, user).await?,
-        "season-archive" => service.season_archive(league, user).await?,
-        "season-rollover" => service.season_rollover(league, user, body).await?,
-        "roster-adjust" => service.roster_adjust(league, user, body).await?,
-        "resolve" => service.settle_waivers_as_manager(league, user).await?,
-        "waiver-deadline" => service.set_waiver_deadline(league, user, body).await?,
-        "claims" => { status=201; service.submit_claim(league, user, body).await? },
-        "claim-edit" => service.edit_claim(league, user, body).await?,
-        "claim-cancel" => service.cancel_claim(league, user, body).await?,
-        "lineup" => service.save_lineup(league, user, body).await?,
-        "week-lock" => service.set_week_lock(league, user, body).await?,
-        "drop" => service.drop_player(league, user, body).await?,
-        "trades" => service.propose_trade(league, user, body).await?,
-        "trade-action" => service.act_on_trade(league, user, body).await?,
-        "messages" => service.post_message(league, user, body).await?,
-        "message-delete" => service.delete_message(league, user, body).await?,
-        "message-report" => service.report_message(league, user, body).await?,
-        "report-resolve" => service.resolve_report(league, user, body).await?,
-        "block-member" => service.block_member(league, user, body).await?,
-        "player-comments" => {
-            status = 201;
-            service.post_player_comment(league, user, body).await?
-        }
-        _ => return Err(endpoint_not_found()),
+    let work = async {
+        Ok(match action {
+            "roster-format" => service.set_roster_format(league, user, body).await?,
+            "reserve-authorize" => service.authorize_reserve(league, user, body).await?,
+            "draft-start" => service.draft_start(league, user, body).await?,
+            "draft-pick" => service.draft_pick(league, user, body).await?,
+            "draft-control" => service.draft_control(league, user, body).await?,
+            "draft-queue" => service.draft_queue(league, user, body).await?,
+            "season-create" => service.season_create(league, user, body).await?,
+            "stat-import" => service.stat_import(league, user, body).await?,
+            "stat-activate" => service.stat_activate(league, user, body).await?,
+            "playoffs" => service.seed_playoffs(league, user, body).await?,
+            "playoff-advance" => service.advance_playoffs(league, user).await?,
+            "season-archive" => service.season_archive(league, user).await?,
+            "season-rollover" => service.season_rollover(league, user, body).await?,
+            "roster-adjust" => service.roster_adjust(league, user, body).await?,
+            "resolve" => service.settle_waivers_as_manager(league, user).await?,
+            "waiver-deadline" => service.set_waiver_deadline(league, user, body).await?,
+            "claims" => service.submit_claim(league, user, body).await?,
+            "claim-edit" => service.edit_claim(league, user, body).await?,
+            "claim-cancel" => service.cancel_claim(league, user, body).await?,
+            "lineup" => service.save_lineup(league, user, body).await?,
+            "week-lock" => service.set_week_lock(league, user, body).await?,
+            "drop" => service.drop_player(league, user, body).await?,
+            "trades" => service.propose_trade(league, user, body).await?,
+            "trade-action" => service.act_on_trade(league, user, body).await?,
+            "messages" => service.post_message(league, user, body).await?,
+            "message-delete" => service.delete_message(league, user, body).await?,
+            "message-report" => service.report_message(league, user, body).await?,
+            "report-resolve" => service.resolve_report(league, user, body).await?,
+            "block-member" => service.block_member(league, user, body).await?,
+            "player-comments" => service.post_player_comment(league, user, body).await?,
+            _ => return Err(endpoint_not_found()),
+        })
     };
+    let value = match work.await {
+        Err(error) if error.status == 400 => {
+            service.check_access(league, user, action).await?;
+            return Err(error);
+        }
+        done => done?,
+    };
+    let status = if matches!(action, "claims" | "player-comments") { 201 } else { 200 };
     // A person changed the job's inputs, so an earlier failure no longer counts against it.
     if let Some(worker) = &ctx.app.worker {
         match action {

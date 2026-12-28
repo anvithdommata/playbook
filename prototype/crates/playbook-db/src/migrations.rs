@@ -260,8 +260,8 @@ pub async fn migrate(db: &Db) -> Result<usize, DbError> {
         let steps = if is_embedded { &SQLITE_STEPS } else { &PG_STEPS };
         let mut applied_count = 0usize;
 
-        for version in (current as usize)..steps.len() {
-            tx.exec_batch(steps[version]).await?;
+        for (version, step) in steps.iter().enumerate().skip(current as usize) {
+            tx.exec_batch(step).await?;
             let now_ms = chrono::Utc::now().timestamp_millis();
             tx.execute(
                 "INSERT INTO schema_migrations(version, applied) VALUES(?, ?)",

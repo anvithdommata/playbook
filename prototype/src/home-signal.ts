@@ -2,19 +2,24 @@
 import { motionOff, onMotionChange } from './motion-prefs';
 
 // Original text-grid football study. Decorative only; never a loading gate.
-let current: HTMLCanvasElement | null = null;
-let cleanup = () => {};
+type Mount = { kind: 'absent' } | { kind: 'mounted'; canvas: HTMLCanvasElement; dispose: () => void };
+let mount: Mount = { kind: 'absent' };
 
-function mountSignal() {
+/** Follows the page: disposes the old canvas before starting the new one. */
+function syncMount() {
   const canvas = document.querySelector<HTMLCanvasElement>('#playbook-signal');
-  if (canvas === current) return;
-  cleanup();
-  current = canvas;
-  if (!canvas) return;
+  if (canvas === (mount.kind === 'mounted' ? mount.canvas : null)) return;
+  if (mount.kind === 'mounted') mount.dispose();
+  mount = canvas ? { kind: 'mounted', canvas, dispose: startSignal(canvas) } : { kind: 'absent' };
+}
+
+type Reveal = { kind: 'settled' } | { kind: 'revealing'; control: ReturnType<typeof animate>; lastFrame: number };
+
+function startSignal(canvas: HTMLCanvasElement): () => void {
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  let width = 1, height = 1, last = 0, visible = true, ink = '235,235,235';
-  let control: ReturnType<typeof animate> | undefined;
+  if (!ctx) return () => {};
+  let width = 1, height = 1, visible = true, ink = '235,235,235';
+  let reveal: Reveal = { kind: 'settled' };
   const state = { phase: 1 }, glyphs = ' .:+*=#';
   function draw() {
     if (!ctx) return;
@@ -38,23 +43,32 @@ function mountSignal() {
       ctx.fillText(seam ? '=' : stitch ? '+' : glyphs[Math.min(glyphs.length - 1, Math.floor((wave * .5 + (edge ? .45 : 0)) * glyphs.length))], x, y);
     }
   }
-  function play() {
-    control?.stop();
-    last = 0;
-    if (motionOff() || !visible || document.hidden) { state.phase = 1; draw(); return; }
-    state.phase = 0;
-    control = animate(state, { phase: 1 }, { duration: 4.5, ease: 'easeOut', onUpdate: () => { const now = performance.now(); if (now - last < 48 && state.phase < 1) return; last = now; draw(); } });
+  function stop() { if (reveal.kind === 'revealing') reveal.control.stop(); reveal = { kind: 'settled' }; }
+  function settle() { stop(); state.phase = 1; draw(); }
+  function frame() {
+    const now = performance.now();
+    if (reveal.kind === 'revealing') {
+      if (now - reveal.lastFrame < 48 && state.phase < 1) return;
+      reveal.lastFrame = now;
+    }
+    draw();
   }
-  function resize() { const r = canvas!.getBoundingClientRect(); width = r.width; height = r.height; const dpr = Math.min(devicePixelRatio, 2); canvas!.width = width * dpr; canvas!.height = height * dpr; ctx!.setTransform(dpr, 0, 0, dpr, 0, 0); draw(); }
+  function play() {
+    if (motionOff() || !visible || document.hidden) { settle(); return; }
+    stop();
+    state.phase = 0;
+    reveal = { kind: 'revealing', control: animate(state, { phase: 1 }, { duration: 4.5, ease: 'easeOut', onUpdate: frame, onComplete: () => { reveal = { kind: 'settled' }; } }), lastFrame: 0 };
+  }
+  function resize() { const r = canvas.getBoundingClientRect(); width = r.width; height = r.height; const dpr = Math.min(devicePixelRatio, 2); canvas.width = width * dpr; canvas.height = height * dpr; ctx!.setTransform(dpr, 0, 0, dpr, 0, 0); draw(); }
   function theme() { ink = document.documentElement.dataset.theme === 'light' ? '30,30,30' : '235,235,235'; draw(); }
   function replay(e: Event) { if ((e.target as Element)?.closest('[data-replay-intro]')) play(); }
   const resizeObserver = new ResizeObserver(resize); resizeObserver.observe(canvas);
-  const observer = new IntersectionObserver(entries => { visible = entries[0].isIntersecting; if (!visible) { control?.stop(); state.phase = 1; draw(); } }); observer.observe(canvas);
-  function pause() { if (document.hidden) { control?.stop(); state.phase = 1; draw(); } }
+  const observer = new IntersectionObserver(entries => { visible = entries[0].isIntersecting; if (!visible) settle(); }); observer.observe(canvas);
+  function pause() { if (document.hidden) settle(); }
   const unsubMotion = onMotionChange(play);
   document.addEventListener('click', replay); document.addEventListener('visibilitychange', pause); document.addEventListener('playbook:theme', theme);
   resize(); theme(); play();
-  cleanup = () => { control?.stop(); resizeObserver.disconnect(); observer.disconnect(); unsubMotion(); document.removeEventListener('click', replay); document.removeEventListener('visibilitychange', pause); document.removeEventListener('playbook:theme', theme); };
+  return () => { stop(); resizeObserver.disconnect(); observer.disconnect(); unsubMotion(); document.removeEventListener('click', replay); document.removeEventListener('visibilitychange', pause); document.removeEventListener('playbook:theme', theme); };
 }
-document.addEventListener('gridiron:render', mountSignal);
-mountSignal();
+document.addEventListener('gridiron:render', syncMount);
+syncMount();

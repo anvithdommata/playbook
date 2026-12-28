@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
-import {collectYahooPages} from '../backend/live-automation.mjs';
+import {collectYahooPages} from './yahoo/live-automation.mjs';
 const model=fileURLToPath(new URL('../../../NFL Predictions/',import.meta.url));
 const audited=JSON.parse(readFileSync(model+'communication/yahoo-adapter-20261029/audited-contract.json','utf8'));
 const browser=await chromium.launch({executablePath:process.env.PLAYBOOK_CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});

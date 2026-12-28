@@ -18,7 +18,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
 use chrono::Utc;
-use playbook_core::state_machines::{ServerEvent, ServerLifecycle};
+use playbook_core::state_machines::{RateLimitDecision, ServerEvent, ServerLifecycle};
 use playbook_db::catalog::CatalogIndex;
 use playbook_db::Db;
 use regex::Regex;
@@ -27,13 +27,13 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::assistant_service::{AssistantError, AssistantService, AssistantUser};
-use crate::cache_feeds::{http_fetcher, system_clock, FeedsOptions, FeedsService};
+use crate::cache_feeds::{http_fetcher, system_clock, FeedsOptions, FeedsService, Fetcher};
 use crate::config::ServerConfig;
 use crate::league_service::{ApiErr, LeagueService};
 use crate::live_drafts::LiveDraftHub;
 use crate::logging::{current_request_id, REQUEST_ID};
 use crate::metrics_log::{extract_or_generate_request_id, normalize_route_for_metrics, AppMetrics};
-use crate::rate_limit::{RateLimitDecision, RateLimiter};
+use crate::rate_limit::RateLimiter;
 use crate::redis_link::RedisLink;
 use crate::security::{accepts_origin, parse_session_cookie, sha256_hex, EmailDeliveryClient, EmailMessage};
 use crate::worker::WorkerSupervisor;
@@ -81,13 +81,15 @@ pub async fn create_app(config: ServerConfig, db: Db) -> Result<Arc<App>, ApiErr
         Some(settings) => Some(Mailer::Http(EmailDeliveryClient::new(settings).map_err(ApiErr::internal)?)),
         None => None,
     };
-    create_app_with_mailer(config, db, mailer).await
+    create_app_with(config, db, mailer, http_fetcher()).await
 }
 
-pub async fn create_app_with_mailer(
+/// The app with its own way to send email and to read football sources.
+pub async fn create_app_with(
     config: ServerConfig,
     db: Db,
     mailer: Option<Mailer>,
+    fetcher: Fetcher,
 ) -> Result<Arc<App>, ApiErr> {
     let config = Arc::new(config);
     let metrics = AppMetrics::new();
@@ -101,7 +103,7 @@ pub async fn create_app_with_mailer(
     catalog.refresh(true).await?;
     let feeds = Arc::new(FeedsService::with_options(FeedsOptions {
         data_dir: config.data_dir.clone(),
-        fetcher: http_fetcher(),
+        fetcher,
         now: system_clock(),
         shared: redis.clone().map(|redis| (redis, Arc::clone(&metrics))),
     }));

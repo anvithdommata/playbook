@@ -1,7 +1,8 @@
-import {openDatabase} from '../backend/db.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
 import {mkdir,writeFile,access} from 'node:fs/promises';
-const db=await openDatabase();
-const rows=await db.all("SELECT c.id,i.sleeper FROM player_catalog c JOIN player_identity i ON i.player=c.id WHERE c.team IN ('CAR','GB')");await db.close();
+const db=new DatabaseSync(process.env.DATABASE_PATH||fileURLToPath(new URL('../data/playbook-rust.sqlite',import.meta.url)),{readOnly:true});
+const rows=db.prepare("SELECT c.id,i.sleeper FROM player_catalog c JOIN player_identity i ON i.player=c.id WHERE c.team IN ('CAR','GB')").all();db.close();
 const root=new URL('../dist/portraits/',import.meta.url);await mkdir(root,{recursive:true});
 let cached=0,failed=0;const sources=[];
 async function worker(){while(rows.length){const p=rows.shift();if(!/^[a-z0-9_-]+$/i.test(p.id)||!/^\d+$/.test(p.sleeper))continue;

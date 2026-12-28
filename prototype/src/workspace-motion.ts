@@ -19,11 +19,6 @@ const pillMemory = new Map<string, { x: number; y: number; w: number; h: number 
 const pillAnims = new Map<string, ReturnType<typeof animate>>();
 const valueMemory = new Map<string, number>();
 
-let lastRouteContext = '';
-let routeCleanups: (() => void)[] = [];
-let heroScrollCleanups: (() => void)[] = [];
-let rotatorCleanup: (() => void) | null = null;
-
 function track(control: ReturnType<typeof animate>, onCancel?: () => void) {
   active.set(control, onCancel);
   control.then(() => active.delete(control)).catch(() => active.delete(control));
@@ -220,7 +215,10 @@ function syncSlidingPills() {
    3. FLIP reorder (table sort/filter on Players/Lab/Standings + Team lineup swaps)
    ============================================================================ */
 type FlipEntry = { top: number; left: number; slot?: string };
-let flipSnapshot: { at: number; kind: 'table' | 'lineup'; map: Map<string, FlipEntry>; starterIds?: Set<string> } | null = null;
+type FlipRows = 'table' | 'lineup';
+// Rows are measured just before a change and played from there by the next render that moves them.
+type Flip = { kind: 'idle' } | { kind: 'captured'; at: number; rows: FlipRows; map: Map<string, FlipEntry> };
+let flip: Flip = { kind: 'idle' };
 
 function rowKey(row: Element): string | null {
   const detail =
@@ -232,9 +230,9 @@ function rowKey(row: Element): string | null {
   return txt ? txt.slice(0, 48) : null;
 }
 
-function captureFlip(kind: 'table' | 'lineup') {
+function captureFlip(kind: FlipRows) {
   if (motionOff()) {
-    flipSnapshot = null;
+    flip = { kind: 'idle' };
     return;
   }
   const map = new Map<string, FlipEntry>();
@@ -242,7 +240,6 @@ function captureFlip(kind: 'table' | 'lineup') {
     kind === 'lineup'
       ? '#content .nfl-roster-row, #content .roster-slot, #content .saved-roster-row'
       : '#content table tbody tr';
-  const starterIds = kind === 'lineup' ? new Set<string>() : undefined;
   for (const row of document.querySelectorAll<HTMLElement>(selector)) {
     const key = rowKey(row);
     if (!key) continue;
@@ -250,23 +247,22 @@ function captureFlip(kind: 'table' | 'lineup') {
     if (rect.height === 0 && rect.width === 0) continue;
     const slot = row.getAttribute('data-position') || row.querySelector('.slot-label, .saved-slot')?.textContent?.trim() || '';
     map.set(key, { top: rect.top, left: rect.left, slot });
-    if (starterIds && slot !== 'BN') starterIds.add(key);
   }
   if (map.size > 0) {
-    flipSnapshot = { at: performance.now(), kind, map, starterIds };
+    flip = { kind: 'captured', at: performance.now(), rows: kind, map };
   }
 }
 
 function playFlip() {
-  if (!flipSnapshot) return;
-  const snap = flipSnapshot;
+  if (flip.kind === 'idle') return;
+  const snap = flip;
   if (motionOff() || performance.now() - snap.at > 900) {
-    flipSnapshot = null;
+    flip = { kind: 'idle' };
     return;
   }
 
   const selector =
-    snap.kind === 'lineup'
+    snap.rows === 'lineup'
       ? '#content .nfl-roster-row, #content .roster-slot, #content .saved-roster-row'
       : '#content table tbody tr';
   const rows = [...document.querySelectorAll<HTMLElement>(selector)];
@@ -300,7 +296,7 @@ function playFlip() {
           )
         );
       }
-    } else if (snap.kind === 'lineup' && slot !== 'BN') {
+    } else if (snap.rows === 'lineup' && slot !== 'BN') {
       // Newly landed starter swapped in from bench: flip-in + magnet-land (transform + opacity only)
       changed = true;
       animated++;
@@ -317,7 +313,7 @@ function playFlip() {
           { duration: 0.26, ease: PB_EASE }
         )
       );
-    } else if (snap.kind === 'table' && animated < 18) {
+    } else if (snap.rows === 'table' && animated < 18) {
       // Newly filtered-in row
       changed = true;
       animated++;
@@ -335,7 +331,7 @@ function playFlip() {
   }
 
   if (changed || rows.length !== snap.map.size) {
-    flipSnapshot = null;
+    flip = { kind: 'idle' };
   }
 }
 
@@ -402,21 +398,35 @@ const SPOT_SELECTOR =
 const finePointer =
   typeof matchMedia === 'function' ? matchMedia('(hover: hover) and (pointer: fine)') : null;
 
-let spotEl: HTMLElement | null = null;
-let spotRect: DOMRect | null = null;
-let spotRaf = 0;
-let spotX = 0;
-let spotY = 0;
+type Spot =
+  | { kind: 'idle' }
+  | { kind: 'hovering'; el: HTMLElement; rect: DOMRect }
+  | { kind: 'painting'; el: HTMLElement; rect: DOMRect; x: number; y: number; frame: number };
+let spot: Spot = { kind: 'idle' };
+
+/** Moves the spotlight to `el`, or measures the same element again. A frame already queued paints there. */
+function aimSpot(el: HTMLElement) {
+  if (!el.isConnected) return clearSpot();
+  const rect = el.getBoundingClientRect();
+  spot = spot.kind === 'painting' ? { ...spot, el, rect } : { kind: 'hovering', el, rect };
+}
+
+function clearSpot() {
+  if (spot.kind === 'painting') cancelAnimationFrame(spot.frame);
+  spot = { kind: 'idle' };
+}
 
 function measureSpot() {
-  spotRect = spotEl && spotEl.isConnected ? spotEl.getBoundingClientRect() : null;
+  if (spot.kind !== 'idle') aimSpot(spot.el);
 }
 
 function flushSpot() {
-  spotRaf = 0;
-  if (!spotEl || !spotRect || motionOff()) return;
-  spotEl.style.setProperty('--pb-mx', `${(spotX - spotRect.left).toFixed(1)}px`);
-  spotEl.style.setProperty('--pb-my', `${(spotY - spotRect.top).toFixed(1)}px`);
+  if (spot.kind !== 'painting') return;
+  const { el, rect, x, y } = spot;
+  spot = { kind: 'hovering', el, rect };
+  if (motionOff()) return;
+  el.style.setProperty('--pb-mx', `${(x - rect.left).toFixed(1)}px`);
+  el.style.setProperty('--pb-my', `${(y - rect.top).toFixed(1)}px`);
 }
 
 function bindSpotlight() {
@@ -427,30 +437,23 @@ function bindSpotlight() {
       const target = (e.target as Element | null)?.closest<HTMLElement>(
         `${SPOT_SELECTOR}, table tbody tr.pb-row-spot`
       );
-      if (target && target !== spotEl) {
-        spotEl = target;
-        measureSpot();
-      }
+      if (target && (spot.kind === 'idle' || target !== spot.el)) aimSpot(target);
     },
     { passive: true }
   );
   document.addEventListener(
     'pointermove',
     (e) => {
-      if (!spotEl || motionOff() || !finePointer?.matches) return;
-      spotX = e.clientX;
-      spotY = e.clientY;
-      if (!spotRaf) spotRaf = requestAnimationFrame(flushSpot);
+      if (spot.kind === 'idle' || motionOff() || !finePointer?.matches) return;
+      const frame = spot.kind === 'painting' ? spot.frame : requestAnimationFrame(flushSpot);
+      spot = { kind: 'painting', el: spot.el, rect: spot.rect, x: e.clientX, y: e.clientY, frame };
     },
     { passive: true }
   );
   document.addEventListener(
     'pointerout',
     (e) => {
-      if (!e.relatedTarget) {
-        spotEl = null;
-        spotRect = null;
-      }
+      if (!e.relatedTarget) clearSpot();
     },
     { passive: true }
   );
@@ -667,22 +670,20 @@ function syncNumericChanges() {
 /* ============================================================================
    7. Home headline rotator (discrete blur in/out, paused when hidden/offscreen)
    ============================================================================ */
-function mountRotator() {
-  rotatorCleanup?.();
-  rotatorCleanup = null;
+type Rotator = { kind: 'showing'; index: number } | { kind: 'swapping'; index: number; timer: number };
+
+/** Starts the headline rotator, if the page has one, and returns what stops it. */
+function mountRotator(): (() => void)[] {
   const host = document.querySelector<HTMLElement>('.pb-rotator[data-lines]');
-  if (!host) return;
+  if (!host) return [];
   let lines: string[] = [];
-  try { lines = JSON.parse(host.dataset.lines || '[]'); } catch { return; }
-  if (lines.length < 2) return;
+  try { lines = JSON.parse(host.dataset.lines || '[]'); } catch { return []; }
+  if (lines.length < 2) return [];
   const span = host.querySelector<HTMLElement>('.pb-rotator-text');
-  if (!span) return;
+  if (!span) return [];
 
-  let index = 0;
+  let rotator: Rotator = { kind: 'showing', index: 0 };
   let visible = true;
-  let outTimer = 0;
-  let intervalId = 0;
-
   const io =
     typeof IntersectionObserver !== 'undefined'
       ? new IntersectionObserver((entries) => {
@@ -691,50 +692,40 @@ function mountRotator() {
       : null;
   io?.observe(host);
 
-  const tick = () => {
-    if (motionOff() || document.hidden || !visible || !host.isConnected) return;
+  const show = (index: number) => {
+    rotator = { kind: 'showing', index };
+    if (!span.isConnected || motionOff()) {
+      span.classList.remove('pb-flip-out', 'pb-flip-in');
+      return;
+    }
+    span.textContent = lines[index];
+    span.classList.remove('pb-flip-out');
+    span.classList.add('pb-flip-in');
+  };
+  const interval = window.setInterval(() => {
+    if (rotator.kind === 'swapping' || motionOff() || document.hidden || !visible || !host.isConnected) return;
     span.classList.remove('pb-flip-in');
     span.classList.add('pb-flip-out');
-    outTimer = window.setTimeout(() => {
-      if (!span.isConnected || motionOff()) {
-        span.classList.remove('pb-flip-out', 'pb-flip-in');
-        return;
-      }
-      index = (index + 1) % lines.length;
-      span.textContent = lines[index];
-      span.classList.remove('pb-flip-out');
-      span.classList.add('pb-flip-in');
-    }, 180);
-  };
+    const index = (rotator.index + 1) % lines.length;
+    rotator = { kind: 'swapping', index, timer: window.setTimeout(() => show(index), 180) };
+  }, 4500);
 
-  if (!motionOff()) {
-    intervalId = window.setInterval(tick, 4500);
-  }
-
-  rotatorCleanup = () => {
-    window.clearInterval(intervalId);
-    window.clearTimeout(outTimer);
+  return [() => {
+    window.clearInterval(interval);
+    if (rotator.kind === 'swapping') window.clearTimeout(rotator.timer);
     io?.disconnect();
     if (span.isConnected) {
       span.classList.remove('pb-flip-in', 'pb-flip-out');
       span.textContent = lines[0];
     }
-  };
+  }];
 }
 
 /* ============================================================================
    8. Home hero scroll-scrubbed monochrome motion (motion.dev scroll())
    ============================================================================ */
-function clearHeroScroll() {
-  for (const fn of heroScrollCleanups) {
-    try { fn(); } catch {}
-  }
-  heroScrollCleanups = [];
-}
-
 function mountHeroScroll(): (() => void)[] {
-  clearHeroScroll();
-  if (motionOff() || document.documentElement.classList.contains('in-frame')) return [];
+  if (document.documentElement.classList.contains('in-frame')) return [];
   const hero = document.querySelector<HTMLElement>('.ld-hero');
   if (!hero) return [];
   const cleanups: (() => void)[] = [];
@@ -774,8 +765,7 @@ function mountHeroScroll(): (() => void)[] {
       )
     );
   }
-  heroScrollCleanups = cleanups;
-  return [clearHeroScroll];
+  return cleanups;
 }
 
 /* ============================================================================
@@ -846,6 +836,47 @@ function revealOverlays() {
   }
 }
 
+// The page being shown, and what stops its motion. 'still' is a page entered or left with motion off.
+type RouteMotion =
+  | { kind: 'none' }
+  | { kind: 'still'; context: string }
+  | { kind: 'moving'; context: string; stops: (() => void)[] };
+type RouteEvent = { kind: 'rendered'; context: string } | { kind: 'motion-off' } | { kind: 'motion-on' };
+let route: RouteMotion = { kind: 'none' };
+
+/** The only place `route` changes. Leaving 'moving' always stops everything that page started. */
+function advanceRoute(event: RouteEvent) {
+  switch (event.kind) {
+    case 'rendered':
+      if (route.kind !== 'none' && route.context === event.context) return;
+      stopRoute();
+      route = motionOff()
+        ? { kind: 'still', context: event.context }
+        : {
+            kind: 'moving',
+            context: event.context,
+            stops: [...mountRotator(), ...mountHeroScroll(), ...playRouteEnter()],
+          };
+      return;
+    case 'motion-off':
+      if (route.kind !== 'moving') return;
+      stopRoute();
+      route = { kind: 'still', context: route.context };
+      return;
+    case 'motion-on':
+      if (route.kind !== 'still') return;
+      route = { kind: 'moving', context: route.context, stops: [...mountRotator(), ...mountHeroScroll()] };
+      return;
+  }
+}
+
+function stopRoute() {
+  if (route.kind !== 'moving') return;
+  for (const stop of route.stops) {
+    try { stop(); } catch {}
+  }
+}
+
 function revealWorkspace() {
   tagSpotlightTargets();
   registerAmbientLoops();
@@ -854,78 +885,80 @@ function revealWorkspace() {
   playFlip();
   syncNumericChanges();
   revealOverlays();
-
-  const routeContext = [
-    location.hash || '#home',
-    document.querySelector('#league-label')?.textContent,
-    (document.querySelector('#week-select') as HTMLSelectElement)?.value,
-    document.documentElement.dataset.workspace,
-  ].join('|');
-
-  if (routeContext !== lastRouteContext) {
-    lastRouteContext = routeContext;
-    routeCleanups.forEach((fn) => fn());
-    routeCleanups = [];
-    mountRotator();
-
-    if (!motionOff() && !document.documentElement.classList.contains('in-frame')) {
-      routeCleanups.push(...mountHeroScroll());
-
-      // Staggered route-enter rise: starts from visible-ish opacity (0.4) with tiny 8px offset <= 240ms
-      // so First Contentful Paint is never delayed and total settle <= 300ms.
-      const enterTargets = [
-        ...document.querySelectorAll<HTMLElement>(
-          '#content .page-heading, #content .platform-heading, #content .op-stats:not(.is-empty), #content .nfl-match-header, #content .pb-marquee-host, #content .week-strip, #content .stats-grid > .stat-card, #content .pb-panel, #content .panel, #content .platform-card, #content .duel-board'
-        ),
-      ]
-        .filter((el) => !el.closest('dialog') && el.offsetParent !== null)
-        .slice(0, 8);
-
-      if (enterTargets.length) {
-        track(
-          animate(
-            enterTargets,
-            {
-              opacity: [0.45, 1],
-              transform: ['translate3d(0px, 8px, 0)', 'translate3d(0px, 0px, 0)'],
-            },
-            { duration: 0.22, delay: stagger(0.024), ease: PB_EASE }
-          )
-        );
-      }
-
-      for (const section of document.querySelectorAll<HTMLElement>('.ld-section, .ld-close')) {
-        // Avoid dipping already-visible sections to opacity 0.55 on mount; only animate below the fold.
-        if (section.getBoundingClientRect().top < window.innerHeight * 0.92) continue;
-        routeCleanups.push(
-          inView(
-            section,
-            (el) => {
-              if (!motionOff()) {
-                track(
-                  animate(
-                    el,
-                    {
-                      opacity: [0.55, 1],
-                      transform: ['translate3d(0px, 14px, 0)', 'translate3d(0px, 0px, 0)'],
-                    },
-                    { duration: 0.28, ease: PB_EASE }
-                  )
-                );
-              }
-            },
-            { amount: 0.12 }
-          )
-        );
-      }
-    }
-  }
+  advanceRoute({
+    kind: 'rendered',
+    context: [
+      location.hash || '#home',
+      document.querySelector('#league-label')?.textContent,
+      (document.querySelector('#week-select') as HTMLSelectElement)?.value,
+      document.documentElement.dataset.workspace,
+    ].join('|'),
+  });
 }
 
-let syncRaf = 0;
+/** Staggered rise of the first panels, then one rise per home section as it scrolls into view. */
+function playRouteEnter(): (() => void)[] {
+  if (document.documentElement.classList.contains('in-frame')) return [];
+  // Starts from visible-ish opacity with a tiny 8px offset, so First Contentful Paint is never
+  // delayed and total settle is <= 300ms.
+  const enterTargets = [
+    ...document.querySelectorAll<HTMLElement>(
+      '#content .page-heading, #content .platform-heading, #content .op-stats:not(.is-empty), #content .nfl-match-header, #content .pb-marquee-host, #content .week-strip, #content .stats-grid > .stat-card, #content .pb-panel, #content .panel, #content .platform-card, #content .duel-board'
+    ),
+  ]
+    .filter((el) => !el.closest('dialog') && el.offsetParent !== null)
+    .slice(0, 8);
+
+  if (enterTargets.length) {
+    track(
+      animate(
+        enterTargets,
+        {
+          opacity: [0.45, 1],
+          transform: ['translate3d(0px, 8px, 0)', 'translate3d(0px, 0px, 0)'],
+        },
+        { duration: 0.22, delay: stagger(0.024), ease: PB_EASE }
+      )
+    );
+  }
+
+  const stops: (() => void)[] = [];
+  for (const section of document.querySelectorAll<HTMLElement>('.ld-section, .ld-close')) {
+    // Avoid dipping already-visible sections to opacity 0.55 on mount; only animate below the fold.
+    if (section.getBoundingClientRect().top < window.innerHeight * 0.92) continue;
+    stops.push(
+      inView(
+        section,
+        (el) => {
+          if (motionOff()) return;
+          track(
+            animate(
+              el,
+              {
+                opacity: [0.55, 1],
+                transform: ['translate3d(0px, 14px, 0)', 'translate3d(0px, 0px, 0)'],
+              },
+              { duration: 0.28, ease: PB_EASE }
+            )
+          );
+        },
+        { amount: 0.12 }
+      )
+    );
+  }
+  return stops;
+}
+
+let pendingSync: { kind: 'idle' } | { kind: 'scheduled'; frame: number } = { kind: 'idle' };
 function scheduleSync() {
-  cancelAnimationFrame(syncRaf);
-  syncRaf = requestAnimationFrame(revealWorkspace);
+  if (pendingSync.kind === 'scheduled') cancelAnimationFrame(pendingSync.frame);
+  pendingSync = {
+    kind: 'scheduled',
+    frame: requestAnimationFrame(() => {
+      pendingSync = { kind: 'idle' };
+      revealWorkspace();
+    }),
+  };
 }
 
 document.addEventListener('gridiron:render', revealWorkspace);
@@ -948,17 +981,8 @@ onMotionChange((off) => {
   if (off) {
     cancelAllActive();
     clearAllRipples();
-    clearHeroScroll();
-    routeCleanups.forEach((fn) => fn());
-    routeCleanups = [];
-    rotatorCleanup?.();
-    rotatorCleanup = null;
-  } else {
-    mountRotator();
-    if (!document.documentElement.classList.contains('in-frame')) {
-      routeCleanups.push(...mountHeroScroll());
-    }
   }
+  advanceRoute({ kind: off ? 'motion-off' : 'motion-on' });
   syncAllLoops();
   enhanceShimmerText();
   syncSlidingPills();

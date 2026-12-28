@@ -10,7 +10,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
 use web_sys::Element;
 
-use crate::api::{api_get, dispatch_custom_event, fetch_auth_me, ApiError};
+use crate::api::{id_of, api_get, dispatch_custom_event, fetch_auth_me, ApiError};
 use crate::saved::util::{active_element, emit, esc, find, focus_quietly, Json};
 
 // --- Lifecycle ------------------------------------------------------------
@@ -398,8 +398,8 @@ fn focused_control(root: &Element) -> String {
     let Some(el) = active_element().filter(|el| !el.is_same_node(Some(root)) && root.contains(Some(el))) else {
         return String::new();
     };
-    if !el.id().is_empty() {
-        return format!("#{}", el.id());
+    if !id_of(&el).is_empty() {
+        return format!("#{}", id_of(&el));
     }
     let named = FOCUSABLE.iter().find_map(|name| Some((name, el.get_attribute(name)?)));
     match named {

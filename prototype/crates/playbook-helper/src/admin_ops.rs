@@ -9,6 +9,7 @@ use std::path::Path;
 use chrono::Utc;
 use playbook_core::js::fold;
 use playbook_db::{Db, DbError, DbTarget, MigrationsMode};
+use playbook_server::{cache_feeds::Fetcher, config::ServerConfig, create_app_with};
 use serde_json::{json, Value};
 
 type Result<T> = std::result::Result<T, String>;
@@ -284,4 +285,28 @@ pub async fn sync_player_catalog(db: &Db, directory: &Value, app_source: &str, n
     .await
     .map_err(text)?;
     Ok(json!({ "imported": players.len(), "positions": positions, "asOf": as_of }))
+}
+
+/// NFL data to bring in now. The running app also does this by itself for the current weeks.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum NflData {
+    /// The newest model forecast in the model project's output folder.
+    Forecast { folder: std::path::PathBuf },
+    /// The stats of finished weeks.
+    Stats { season: i64, from: i64, to: Option<i64> },
+}
+
+/// Prints one line for each forecast or week.
+pub async fn sync_nfl(db: &Db, fetcher: Fetcher, data: &NflData, mut print: impl FnMut(Value)) -> Result<()> {
+    let config = ServerConfig::from_map(&[("ROLE".to_string(), "web".to_string())].into()).map_err(text)?;
+    let app = create_app_with(config, db.clone(), None, fetcher).await.map_err(|e| e.message)?;
+    match data {
+        NflData::Forecast { folder } => print(app.service.import_forecast_dir(folder).await.map_err(|e| e.message)?),
+        NflData::Stats { season, from, to } => {
+            for week in *from..=to.unwrap_or(*from) {
+                print(app.service.sync_nfl_week(*season, week, None).await.map_err(|e| e.message)?);
+            }
+        }
+    }
+    Ok(())
 }

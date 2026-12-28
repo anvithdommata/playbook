@@ -1,4 +1,4 @@
-# Runs the Rust workspace tests, WASM frontend check, and TS motion/chart asset build.
+# Runs the Rust tests, Clippy on every crate (WASM frontend included), the TS motion/chart build and its browser tests.
 # No secrets are used: assistant tests use fake models, and no provider is contacted.
 name: tests
 
@@ -13,13 +13,24 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env: {POSTGRES_PASSWORD: ci-only}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 12
+      redis:
+        image: redis:8-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 12
     defaults:
       run:
         working-directory: prototype
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned: a newer Clippy can add warnings, and warnings fail this build.
+      - uses: dtolnay/rust-toolchain@1.93.1
         with:
           targets: wasm32-unknown-unknown
           components: clippy
@@ -30,8 +41,18 @@ jobs:
           cache-dependency-path: prototype/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run build:charts
-      - run: cargo test -p playbook-core -p playbook-db -p playbook-server -p playbook-helper
-      - run: cargo check -p playbook-web --target wasm32-unknown-unknown
+      - run: npm run test:scripts
+      - run: cargo test -p playbook-core -p playbook-db -p playbook-server -p playbook-helper -p playbook-web
+      - name: Tests on real Postgres and Redis
+        run: |
+          cargo test -p playbook-db --test postgres -- --ignored
+          cargo test -p playbook-server --test a_http -- --ignored
+        env:
+          TEST_DATABASE_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
+          TEST_REDIS_URL: redis://127.0.0.1:6379
+      - run: cargo build -p playbook-server
+      - run: npm run test:browser # uses the runner's Chrome, that server and the committed dist/
+      - run: npm run lint
 
   infrastructure:
     runs-on: ubuntu-latest

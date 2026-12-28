@@ -37,7 +37,10 @@ Read [LOCAL-LEAGUE-ENGINE.md](LOCAL-LEAGUE-ENGINE.md) for native engine workflow
 ## Verification
 
 - `cargo test -p playbook-core -p playbook-db -p playbook-server -p playbook-helper`: runs all domain, explicit state-machine, parity, database contract, league/worker, offline NFL, assistant, and CLI admin/helper tests.
-- `cargo check -p playbook-web --target wasm32-unknown-unknown`: typechecks the WebAssembly frontend.
+- `TEST_DATABASE_URL=postgres://... cargo test -p playbook-db --test postgres -- --ignored`: concurrent migrations, locks, connection cap and recovery on a throwaway Postgres server. Skipped otherwise.
+- `npm run lint`: Clippy on every crate, WebAssembly frontend included. Warnings fail.
+- `npm run test:browser`: runs the TS motion layer in Chrome (mount/unmount cleanup, particles, signal, table and spotlight motion). There is no TypeScript type check: TypeScript is not a dependency.
+- `npm run check`: the Rust tests, Clippy and browser tests together.
 - `npm run build`: rebuilds the TS motion/Bklit chart bundles (`dist/motion.js`, `dist/charts.js`) and release Rust/WASM frontend (`dist/playbook_web_bg.wasm`).
 - `load/`: load tests and their results.
 - `node infra/k8s/smoke.mjs`: rolling restart, replaced pod and autoscaler checks on Docker Desktop's Kubernetes.
@@ -54,7 +57,7 @@ Player portraits were fetched from Sleeper's public CDN using matched player IDs
 
 Each person uses their signed-in Claude Code, Codex CLI or Antigravity plan. Production disables same-computer CLIs by default. Set `ASSISTANT_HELPER=true` for users connecting their own computers or `PLAYBOOK_LOCAL_CLI_PROVIDERS=true` for a private same-computer installation.
 
-Playbook allows one in-flight request per user and up to eight CLI calls per process by default (`PLAYBOOK_ASSISTANT_CLI_CONCURRENT_LIMIT`). Calls time out after 45 seconds. `npm run check:assistant` uses fakes to test scope, prompt injection, sandbox and MCP restrictions, privacy, action confirmation, charts, concurrency and usage reporting.
+Playbook allows one in-flight request per user and up to eight CLI calls per process by default (`PLAYBOOK_ASSISTANT_CLI_CONCURRENT_LIMIT`). Calls time out after 45 seconds. The assistant tests in `playbook-core`, `playbook-server` and `playbook-helper` use saved fixtures and fake CLIs, never a provider.
 
 ## Fantasy-only assistant policy
 
@@ -64,9 +67,9 @@ Personalized roster/waiver/trade recommendations currently return a missing-data
 
 See [Assistant controls](ASSISTANT-CONTROLS.md) for the current server-side system prompt and local CLI provider controls.
 
-Current integration: [Read-only assistant tools](ASSISTANT-TOOLS.md) supersedes the earlier partial-roster description. Native full rosters, saved starters, scoring, locks and matchup now connect to bounded LangChain tools; current news/game feeds remain pending. Comparisons and eligible single-swap previews use dated matching forecasts and deterministic decision cards.
+Current integration: [Read-only assistant tools](ASSISTANT-TOOLS.md) supersedes the earlier partial-roster description. Native full rosters, saved starters, scoring, locks and matchup connect to bounded, server-selected read-only tools; current news/game feeds remain pending. Comparisons and eligible single-swap previews use dated matching forecasts and deterministic decision cards.
 
-[LangSmith diagnostics](LANGSMITH-SETUP.md): the CLI OAuth account is connected. Optional explicit metadata-only tracing is enabled locally; automatic/full-payload tracing stays disabled. No raw questions, league data, credentials or answers are sent to LangSmith.
+[LangSmith diagnostics](LANGSMITH-SETUP.md): optional metadata-only tracing, off unless `PLAYBOOK_LANGSMITH_TRACING=true`. It signs in with `LANGSMITH_API_KEY`, or else the LangSmith CLI's saved sign-in. No raw questions, league data, credentials or answers are sent to LangSmith.
 
 ## Saved workspace UI update (2026-10-29)
 

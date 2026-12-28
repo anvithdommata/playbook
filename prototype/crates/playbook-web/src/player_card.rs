@@ -1,1353 +1,1379 @@
-//! 7-tab Player Card modal (`open_player_card`), research fetcher,
-//! 5-tile metrics strip with pure-Rust inline sparkline, comparison fetcher,
-//! watchlist toggle, and league discussion comments.
+//! The player card: a seven-tab dialog with research, live estimate, comparison,
+//! league discussion and the watchlist button. One card is open at a time; its
+//! state lives here and one set of document listeners serves every card.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
-use playbook_core::charts::{escape_html, render_sparkline_svg, ChartLabels, ChartPoint};
-use playbook_core::live::{estimate_from_clock, GameClock};
-use playbook_core::sample::{
-    catalog_player, has_local_portrait, sample_catalog, sample_player, team_palette, SAMPLE_PLAYERS,
-};
-use serde_json::{json, Value};
-use wasm_bindgen::closure::Closure;
+use playbook_core::charts::render_sparkline_svg;
+use playbook_core::live::{baseline_key, estimate_from_clock, player_out_for_game, GameClock};
+use playbook_core::sample::{has_local_portrait, team_palette};
+use serde_json::{json, Map, Value};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{
-    Element, Event, FocusOptions, HtmlButtonElement, HtmlDialogElement, HtmlElement,
-    HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent,
-};
+use web_sys::{Element, HtmlFormElement};
 
-use crate::api::{api_get, api_post, by_id, dispatch_custom_event, document, window};
-use crate::charts_dom::hydrate_charts;
-use crate::shell::{navigate, Route};
-use crate::state::{
-    OverlayState, PlayerCardCompareState, PlayerCardResearchState, PlayerCardState, PlayerCardTab,
-    PlayerCardWatchState, SharedState, StatGroup, WorkspaceMode,
+use crate::api::{api_get, api_post, by_id, id_of, dispatch_custom_event};
+use crate::dom::{
+    active_element, attr, close_dialog, closest, create, data, doc, emit, esc, find, find_all, fixed, focus_quietly,
+    has_class, key_of, on_document, on_document_capture, page_hidden, pick, q, set_disabled, show_dialog,
+    target_element, value_of, Timer,
 };
+use crate::saved::fantasy::{self, Context};
+use crate::saved::forecast::{self, Metric};
+use crate::saved::util::{encode, form_values, join, short_time, submit_button, to_number, Json};
+use crate::{sample, sample_live, shell};
 
-thread_local! {
-    static CARD_REFRESH_TIMER: RefCell<Option<i32>> = const { RefCell::new(None) };
+const RESEARCH_FAILED: &str = "Player research is unavailable; other sourced values are retained.";
+const REFRESH_MS: f64 = 60_000.0;
+const DEFAULT_SEASON: i64 = 2026;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Overview,
+    News,
+    GameLog,
+    Stats,
+    Projections,
+    Compare,
+    Discussion,
 }
 
-const TABS: [(PlayerCardTab, &str); 7] = [
-    (PlayerCardTab::Overview, "Overview"),
-    (PlayerCardTab::News, "News"),
-    (PlayerCardTab::GameLog, "Game log"),
-    (PlayerCardTab::Stats, "Stats"),
-    (PlayerCardTab::Projections, "Projections"),
-    (PlayerCardTab::Compare, "Compare"),
-    (PlayerCardTab::Discussion, "Discussion"),
+const TABS: [(Tab, &str); 7] = [
+    (Tab::Overview, "Overview"),
+    (Tab::News, "News"),
+    (Tab::GameLog, "Game log"),
+    (Tab::Stats, "Stats"),
+    (Tab::Projections, "Projections"),
+    (Tab::Compare, "Compare"),
+    (Tab::Discussion, "Discussion"),
 ];
 
-const RESEARCH_FAILED: &str =
-    "Player research is unavailable; other sourced values are retained.";
+type Columns = &'static [(&'static str, &'static str)];
 
-fn default_stat_group(pos: &str) -> StatGroup {
-    match pos {
-        "QB" => StatGroup::Passing,
-        "RB" => StatGroup::Rushing,
-        "WR" | "TE" => StatGroup::Receiving,
-        _ => StatGroup::All,
+const STAT_GROUPS: [(&str, Columns); 4] = [
+    (
+        "Passing",
+        &[("passCompletions", "CMP"), ("passAttempts", "ATT"), ("passYards", "YDS"), ("passTD", "TD"), ("interceptions", "INT")],
+    ),
+    ("Rushing", &[("rushAttempts", "ATT"), ("rushYards", "YDS"), ("rushTD", "TD")]),
+    ("Receiving", &[("targets", "TGT"), ("receptions", "REC"), ("receiveYards", "YDS"), ("receiveTD", "TD")]),
+    ("Misc", &[("fumblesLost", "FUM lost"), ("twoPoint", "2PT")]),
+];
+
+fn default_group(position: &str) -> usize {
+    match position {
+        "QB" => 0,
+        "RB" => 1,
+        _ => 2,
     }
 }
 
-fn stat_columns(group: StatGroup) -> &'static [(&'static str, &'static str)] {
-    match group {
-        StatGroup::Passing => &[
-            ("passCompletions", "CMP"),
-            ("passAttempts", "ATT"),
-            ("passYards", "YDS"),
-            ("passTD", "TD"),
-            ("interceptions", "INT"),
-        ],
-        StatGroup::Rushing => &[
-            ("rushAttempts", "ATT"),
-            ("rushYards", "YDS"),
-            ("rushTD", "TD"),
-        ],
-        StatGroup::Receiving => &[
-            ("targets", "TGT"),
-            ("receptions", "REC"),
-            ("receiveYards", "YDS"),
-            ("receiveTD", "TD"),
-        ],
-        StatGroup::Fantasy => &[
-            ("fumblesLost", "FUM"),
-            ("twoPoint", "2PT"),
-        ],
-        StatGroup::All => &[
-            ("passYards", "PASS"),
-            ("rushYards", "RUSH"),
-            ("receptions", "REC"),
-            ("receiveYards", "RECV"),
-            ("receiveTD", "TD"),
-        ],
-    }
+/// Research for the season on screen. A refresh keeps the last data visible.
+#[derive(Debug, Clone, PartialEq)]
+enum Research {
+    Loading { seq: u64 },
+    Ready { data: Value },
+    Refreshing { seq: u64, data: Value },
+    Failed { last: Option<Value> },
 }
 
-fn fmt_num(v: Option<f64>, decimals: usize) -> String {
-    match v.filter(|n| n.is_finite()) {
-        Some(n) => format!("{n:.decimals$}"),
-        None => "—".to_string(),
+impl Research {
+    fn data(&self) -> Option<&Value> {
+        match self {
+            Self::Ready { data } | Self::Refreshing { data, .. } => Some(data),
+            Self::Failed { last } => last.as_ref(),
+            Self::Loading { .. } => None,
+        }
     }
-}
 
-fn fmt_pct(v: Option<f64>) -> String {
-    match v.filter(|n| n.is_finite()) {
-        Some(n) => format!("{n:.1}%"),
-        None => "—".to_string(),
-    }
-}
-
-fn encode_uri(s: &str) -> String {
-    js_sys::encode_uri_component(s).into()
-}
-
-fn resolve_player_meta(id: &str) -> (String, String, String) {
-    if let Some(p) = catalog_player(id) {
-        return (p.name.clone(), p.pos.clone(), p.team.clone());
-    }
-    if let Some(p) = sample_player(id) {
-        return (p.name.to_string(), p.pos.to_string(), p.team.to_string());
-    }
-    (id.to_string(), String::new(), String::new())
-}
-
-fn clear_refresh_timer() {
-    if let Some(win) = window() {
-        CARD_REFRESH_TIMER.with(|cell| {
-            if let Some(id) = cell.borrow_mut().take() {
-                win.clear_timeout_with_handle(id);
+    /// Starts a request, keeping whatever is already on screen.
+    fn load(self, seq: u64) -> Self {
+        match self {
+            Self::Ready { data } | Self::Refreshing { data, .. } | Self::Failed { last: Some(data) } => {
+                Self::Refreshing { seq, data }
             }
-        });
+            Self::Loading { .. } | Self::Failed { last: None } => Self::Loading { seq },
+        }
+    }
+
+    /// Applies a reply. `None` when the reply belongs to an older request.
+    fn settle(&self, reply_to: u64, reply: Option<Value>) -> Option<Self> {
+        let last = match self {
+            Self::Loading { seq } if *seq == reply_to => None,
+            Self::Refreshing { seq, data } if *seq == reply_to => Some(data.clone()),
+            _ => return None,
+        };
+        Some(match reply {
+            Some(data) => Self::Ready { data },
+            None => Self::Failed { last },
+        })
     }
 }
 
-/// Opens the 7-tab Player Card modal (`<dialog id="saved-dialog" class="saved-dialog player-card-dialog">`).
-pub fn open_player_card(state: &SharedState, player_id: &str) {
-    let Some(doc) = document() else {
-        return;
-    };
-    clear_refresh_timer();
-    if let Some(old) = by_id("saved-dialog") {
-        crate::dom::close_dialog(&old);
-        old.remove();
+#[derive(Debug, Clone, PartialEq)]
+enum Compare {
+    None,
+    Loading { seq: u64, other: String },
+    Ready { other: String, data: Value },
+    Failed { other: String },
+}
+
+impl Compare {
+    fn other(&self) -> &str {
+        match self {
+            Self::None => "",
+            Self::Loading { other, .. } | Self::Ready { other, .. } | Self::Failed { other } => other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Watch {
+    Loading,
+    Idle { saved: bool },
+    Saving { saved: bool },
+    Unavailable,
+}
+
+/// Who holds the player, which decides the footer actions.
+#[derive(Debug, Clone, PartialEq)]
+enum Holder {
+    Free,
+    Mine { label: String },
+    Other { id: String, label: String },
+}
+
+impl Holder {
+    fn label(&self) -> &str {
+        match self {
+            Self::Free => "Free agent",
+            Self::Mine { label } | Self::Other { label, .. } => label,
+        }
+    }
+}
+
+enum Source {
+    Sample,
+    Saved { league: String, locked: bool },
+}
+
+struct Card {
+    dialog: Element,
+    source: Source,
+    player: Value,
+    players: Vec<Value>,
+    league_name: String,
+    holder: Holder,
+    slot: Option<String>,
+    /// Points imported by the league, used for the current season when present.
+    imported: Vec<Value>,
+    playbook: forecast::Forecast,
+    first_season: i64,
+    first_week: u8,
+    season: i64,
+    tab: Tab,
+    group: usize,
+    feed: Option<Value>,
+    research: Research,
+    compare: Compare,
+    watch: Watch,
+    seq: u64,
+    refresh: Option<Timer>,
+}
+
+thread_local! {
+    static CARD: RefCell<Option<Card>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the open card. The dialog check keeps late replies off a newer card.
+fn with_card<T>(dialog: &Element, f: impl FnOnce(&mut Card) -> T) -> Option<T> {
+    CARD.with_borrow_mut(|card| card.as_mut().filter(|c| c.dialog == *dialog && c.dialog.is_connected()).map(f))
+}
+
+impl Card {
+    fn is_sample(&self) -> bool {
+        matches!(self.source, Source::Sample)
     }
 
-    let (base_name, base_pos, base_team) = resolve_player_meta(player_id);
-    let (primary, secondary, ink) = team_palette(&base_team);
-    let week = state.borrow().workspace.active_week();
-    let is_sample = state.borrow().workspace.is_sample();
-    let selected_league_id = match &state.borrow().workspace {
-        WorkspaceMode::Saved {
-            selected_league, ..
-        } => selected_league.clone(),
-        _ => None,
-    };
-
-    let initial_season = 2026_i32;
-    let init_seq = state.borrow_mut().next_seq();
-    {
-        let mut st = state.borrow_mut();
-        st.overlay = OverlayState::PlayerCard {
-            player_id: player_id.to_string(),
-            return_focus: crate::sheet::opener(),
-        };
-        st.player_card = PlayerCardState {
-            research: PlayerCardResearchState::Loading { seq: init_seq },
-            compare: PlayerCardCompareState::Idle,
-            watch: PlayerCardWatchState::Toggling,
-            active_tab: PlayerCardTab::Overview,
-            season: initial_season,
-            stat_group: default_stat_group(&base_pos),
-        };
+    fn id(&self) -> String {
+        self.player.s("id")
     }
 
-    let Ok(el) = doc.create_element("dialog") else {
-        return;
-    };
-    let Ok(dialog) = el.dyn_into::<HtmlDialogElement>() else {
-        return;
-    };
-    dialog.set_id("saved-dialog");
-    dialog.set_class_name("saved-dialog player-card-dialog");
-    let _ = dialog.set_attribute("aria-label", &base_name);
+    fn week(&self) -> u8 {
+        if self.season == self.first_season {
+            self.first_week
+        } else {
+            18
+        }
+    }
 
-    let tab_buttons: String = TABS
+    fn next_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    fn view(&self, player: &Value, pack: Option<&Value>) -> View {
+        research_view(pack, self.feed.as_ref(), player, &self.players, self.season, self.week(), &sample::baselines())
+    }
+
+    fn uses_imports(&self) -> bool {
+        self.season == self.first_season && !self.imported.is_empty()
+    }
+
+    fn history(&self, view: &View) -> Vec<Value> {
+        if self.uses_imports() {
+            self.imported.clone()
+        } else {
+            view.history.clone()
+        }
+    }
+
+    fn history_label(&self) -> &'static str {
+        if self.uses_imports() {
+            "League PPR imports"
+        } else {
+            "Sleeper PPR reference"
+        }
+    }
+}
+
+// --- Research view --------------------------------------------------------
+
+/// Everything the tabs show about one player, merged from research and the live feed.
+#[derive(Debug, Clone, PartialEq)]
+struct View {
+    player: Value,
+    game: Value,
+    actual: Option<f64>,
+    baseline: Option<f64>,
+    estimate: Option<f64>,
+    remaining: Option<f64>,
+    out_for_game: bool,
+    /// `None` when no baseline was frozen from the feed.
+    captured_pregame: Option<bool>,
+    injury: String,
+    stats: Value,
+    history: Vec<Value>,
+    schedule: Vec<Value>,
+    news: Vec<Value>,
+    metrics: Value,
+    provider_updated: Value,
+    as_of: Value,
+    stale: bool,
+}
+
+/// True when a research reply is about this player, season and week.
+fn describes(pack: &Value, id: &str, season: i64, week: u8) -> bool {
+    let same = |key: &str, want: f64| pack.get(key).is_none_or(|v| to_number(v) == want);
+    pack.s("player.id") == id && same("season", season as f64) && same("week", f64::from(week))
+}
+
+fn first_yes<'a>(values: impl IntoIterator<Item = &'a Value>) -> Value {
+    values.into_iter().find(|v| v.yes()).cloned().unwrap_or(Value::Null)
+}
+
+fn research_view(
+    pack: Option<&Value>,
+    feed: Option<&Value>,
+    player: &Value,
+    players: &[Value],
+    season: i64,
+    week: u8,
+    baselines: &Map<String, Value>,
+) -> View {
+    let id = player.s("id");
+    let pack = pack.filter(|p| describes(p, &id, season, week)).unwrap_or(&Value::Null);
+    let feed = feed.unwrap_or(&Value::Null);
+    let mut p = player.clone();
+    if let (Some(into), Some(from)) = (p.as_object_mut(), pack.at("player").as_object()) {
+        into.extend(from.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if !from.get("pos").is_some_and(Json::yes) {
+            into.insert("pos".into(), player.at("pos").clone());
+        }
+    }
+    if !p.has("sleeperId") {
+        let mut same = feed.at("identities").list().iter().filter(|i| {
+            i.at("id") == p.at("id") && i.at("position") == p.at("pos") && i.at("team") == p.at("team")
+        });
+        if let (Some(found), None) = (same.next(), same.next()) {
+            p["sleeperId"] = found.at("sleeperId").clone();
+        }
+    }
+    let cohort: Vec<Value> = players.iter().map(|other| if other.s("id") == id { p.clone() } else { other.clone() }).collect();
+    let (year, wk) = (season as f64, f64::from(week));
+    let row = |metric| forecast::reference_row(&p, &cohort, feed, year, wk, metric).ok();
+    let (actual_row, projection_row) = (row(Metric::Actuals), row(Metric::Projections));
+
+    let feed_covers = to_number(feed.at("season")) == year && to_number(feed.at("week")) == wk;
+    let feed_game = || {
+        let plays = |g: &&Value| g.at("teams").list().iter().any(|t| t.at("team") == p.at("team"));
+        feed.at("games").list().iter().find(plays).filter(|_| feed_covers).cloned().unwrap_or(Value::Null)
+    };
+    let current = pack.at("current");
+    let game = if current.has("game") { current.at("game").clone() } else { feed_game() };
+    let frozen = (feed.yes() && game.yes() && p.has("sleeperId"))
+        .then(|| baselines.get(&baseline_key(feed, &game, &p.s("sleeperId"))))
+        .flatten();
+
+    let actual = current.n("actual").or_else(|| actual_row?.n("points"));
+    let baseline = frozen
+        .and_then(|b| b.n("value"))
+        .or_else(|| current.n("baseline"))
+        .or_else(|| projection_row?.n("points"));
+    let out_for_game = feed.yes() && game.yes() && player_out_for_game(&p, feed, &game, wk);
+    let estimate = estimate_from_clock(actual, baseline, &GameClock::from_json(&game), out_for_game);
+    let updated = |row: Option<&Value>| row.map(|r| r.at("updatedAt").clone()).unwrap_or(Value::Null);
+    View {
+        actual,
+        baseline,
+        estimate: estimate.value,
+        remaining: estimate.fraction_remaining,
+        out_for_game,
+        captured_pregame: frozen.and_then(|b| b.at("capturedPregame").as_bool()),
+        injury: first_yes([pack.at("player.injury"), current.at("injury")]).text().trim().to_string(),
+        stats: current.at("stats").clone(),
+        history: pack.at("history").list().to_vec(),
+        schedule: pack.at("schedule").list().to_vec(),
+        news: pack.at("news").list().to_vec(),
+        metrics: pack.at("metrics").clone(),
+        provider_updated: first_yes([current.at("asOf"), &updated(actual_row), &updated(projection_row)]),
+        as_of: first_yes([pack.at("asOf"), feed.at("retrievedAt")]),
+        stale: pack.has("stale") || feed.has("stale"),
+        game,
+        player: p,
+    }
+}
+
+/// League-imported points by week, unless the season uses shared provider imports.
+fn imported_history(season: &Value, id: &str) -> Vec<Value> {
+    if season.at("imports").list().iter().any(|i| !i.has("league")) {
+        return Vec::new();
+    }
+    let mut rows: Vec<(i64, Value)> = season
+        .at("playerScores")
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(week, scores)| {
+            let points = scores.get(id)?.num()?;
+            let stats = season.at("playerStats").get(week).and_then(|s| s.get(id)).cloned().unwrap_or(Value::Null);
+            let week: i64 = week.parse().ok()?;
+            Some((week, json!({"week": week, "points": points, "stats": stats})))
+        })
+        .collect();
+    rows.sort_by_key(|(week, _)| *week);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// `is-…` class for an injury designation.
+fn injury_tone(text: &str, out_for_game: bool) -> &'static str {
+    let s = text.to_lowercase();
+    if out_for_game || s.starts_with('o') {
+        "is-out"
+    } else if ["ir", "injured reserve", "pup", "suspended"].iter().any(|word| s.contains(word)) {
+        "is-ir"
+    } else if s.starts_with('q') || s.starts_with('d') {
+        "is-q"
+    } else if s.is_empty() {
+        ""
+    } else {
+        "is-reported"
+    }
+}
+
+// --- HTML -----------------------------------------------------------------
+
+fn number(n: Option<f64>) -> String {
+    n.filter(|n| n.is_finite()).map_or_else(|| "—".into(), |n| fixed(n, 1))
+}
+
+fn percent(n: Option<f64>) -> String {
+    n.map_or_else(|| "—".into(), |n| format!("{}%", fixed(n, 1)))
+}
+
+fn date(v: &Value) -> String {
+    crate::saved::util::millis(v).map_or_else(|| "Time unavailable".into(), |_| short_time(v))
+}
+
+fn or_dash(v: &Value) -> String {
+    if v.is_null() { "—".into() } else { esc(&v.text()) }
+}
+
+fn empty(title: &str, body: &str) -> String {
+    format!(r#"<div class="player-card-empty"><h4>{title}</h4><p>{body}</p></div>"#)
+}
+
+fn table(head: &[String], rows: &str) -> String {
+    let cells: String = head.iter().map(|t| format!("<th>{}</th>", esc(t))).collect();
+    let rows = if rows.is_empty() {
+        format!(r#"<tr><td colspan="{}">No recorded rows for this season.</td></tr>"#, head.len())
+    } else {
+        rows.into()
+    };
+    format!(r#"<div class="table-scroll"><table class="saved-data-table"><thead><tr>{cells}</tr></thead><tbody>{rows}</tbody></table></div>"#)
+}
+
+fn scored(history: &[Value]) -> Vec<f64> {
+    history.iter().filter_map(|r| r.n("points")).collect()
+}
+
+fn hero(card: &Card, view: &View) -> String {
+    let p = &view.player;
+    let id = card.id();
+    let remote = p.has("sleeperId").then(|| format!("https://sleepercdn.com/content/nfl/players/{}.jpg", p.e("sleeperId")));
+    let portrait = match (has_local_portrait(&id), remote) {
+        (true, remote) => {
+            let fallback = remote.map_or_else(|| "this.remove()".into(), |url| format!("this.onerror=null;this.src='{url}'"));
+            format!(r#"<img class="player-card-portrait" src="portraits/{}.jpg" alt="" onerror="{fallback}">"#, esc(&id))
+        }
+        (false, Some(url)) => format!(r#"<img class="player-card-portrait" src="{url}" alt="" onerror="this.remove()">"#),
+        (false, None) => String::new(),
+    };
+    let or = |key: &str, missing: &str| if p.has(key) { p.e(key) } else { missing.into() };
+    let standing = match (&card.slot, &card.holder) {
+        (Some(slot), _) => format!("In your {} slot", esc(slot)),
+        (None, Holder::Free) => "Free agent".into(),
+        (None, holder) => format!("Rostered by {}", esc(holder.label())),
+    };
+    format!(
+        r#"<img class="player-club-mark" src="https://a.espncdn.com/i/teamlogos/nfl/500/{}.png" alt=""><div class="player-card-hero-copy"><span>{}{} / {}{}</span><h3>{}</h3><p>{standing}{}</p><p>{} regular season / Sleeper PPR</p></div>{portrait}"#,
+        or("team", "nfl").to_lowercase(),
+        or("pos", "Position unavailable"),
+        if p.at("number").is_null() { String::new() } else { format!(" #{}", p.e("number")) },
+        or("team", "Team unavailable"),
+        if p.has("bye") { format!(" / Bye {}", p.e("bye")) } else { String::new() },
+        p.e("name"),
+        pick(card.is_sample(), " / Sample league", ""),
+        card.season,
+    )
+}
+
+fn metrics(card: &Card, view: &View) -> String {
+    let points = scored(&card.history(view));
+    let sum = (!points.is_empty()).then(|| points.iter().sum::<f64>());
+    let total = view.metrics.n("seasonPoints").or(sum);
+    let average = view.metrics.n("averagePoints").or_else(|| Some(total.filter(|_| sum.is_some())? / points.len() as f64));
+    let rank = view.metrics.n("positionRank").map_or_else(|| "—".into(), |r| format!("{} {r}", view.player.e("pos")));
+    [
+        ("Position rank", rank),
+        ("Average PPR", number(average) + &render_sparkline_svg(&points)),
+        ("Season PPR", number(total)),
+        ("Rostered", percent(view.metrics.n("rosteredPercent"))),
+        ("Bye week", or_dash(view.player.at("bye"))),
+    ]
+    .iter()
+    .map(|(label, value)| format!("<div><strong>{value}</strong><small>{label}</small></div>"))
+    .collect()
+}
+
+fn injury(view: &View) -> String {
+    let tone = injury_tone(&view.injury, view.out_for_game);
+    let dot = pick(!matches!(tone, "" | "is-reported"), r#"<i class="op-dot" aria-hidden="true"></i>"#, "");
+    let text = match (view.out_for_game, view.injury.as_str()) {
+        (true, _) => "Out for game".into(),
+        (false, "") => "Status not reported".into(),
+        (false, status) => esc(status),
+    };
+    format!(r#"<span class="player-injury-status {tone}">{dot}{text}</span>"#)
+}
+
+fn matchup(card: &Card, view: &View) -> String {
+    let (game, week) = (&view.game, card.week());
+    let (name, detail) = if game.yes() {
+        let name = esc(&first_yes([game.at("name"), game.at("opponent"), &json!("NFL game")]).text());
+        (name, if game.has("detail") { game.e("detail") } else { esc(&date(game.at("kickoff"))) })
+    } else {
+        ("Matching NFL game unavailable".into(), String::new())
+    };
+    let live = pick(game.s("state") == "in", "live", "Sleeper stats");
+    let (model, model_note) = if card.is_sample() {
+        Default::default()
+    } else {
+        (
+            format!("<div><strong>{}</strong><small>Playbook model</small></div>", number(card.playbook.points)),
+            format!(r#"<p class="player-card-status">{}</p>"#, esc(&card.playbook.text)),
+        )
+    };
+    let out = pick(
+        view.out_for_game,
+        "<p>Out for this game: 0% player time remaining. Live projection equals current points.</p>",
+        "",
+    );
+    format!(
+        r#"<section class="player-current-matchup"><div class="player-match-top"><div><h4>Week {week} matchup</h4><p>{name}</p><p>{detail}</p></div>{}</div><div class="player-current-numbers"><div><strong>{}</strong><small>Week {week} PPR · {live}</small></div><div><strong>{}</strong><small>Live projection</small></div><div><strong>{}</strong><small>Baseline projection</small></div>{model}</div>{model_note}{out}</section>"#,
+        injury(view),
+        number(view.actual),
+        number(view.estimate),
+        number(view.baseline),
+    )
+}
+
+fn news(rows: &[Value]) -> String {
+    if rows.is_empty() {
+        return empty("No player headlines returned", "The current source batch has no matched report for this player.");
+    }
+    let articles: String = rows
         .iter()
-        .enumerate()
-        .map(|(i, (tab, label))| {
-            let selected = i == 0;
+        .map(|a| {
+            let url = a.s("url");
+            let summary = if a.has("summary") { format!("<p>{}</p>", a.e("summary")) } else { String::new() };
             format!(
-                r#"<button type="button" role="tab" id="player-tab-{i}" aria-controls="player-tab-panel" aria-selected="{selected}" tabindex="{}" data-player-tab="{}">{label}</button>"#,
-                if selected { 0 } else { -1 },
-                tab.as_str()
+                r#"<article class="player-news-item"><a href="{}" target="_blank" rel="noopener noreferrer">{}</a>{summary}<time>{}</time></article>"#,
+                if url.starts_with("https://") { esc(&url) } else { "#".into() },
+                a.e("headline"),
+                esc(&date(a.at("published"))),
             )
         })
         .collect();
-
-    let footer_actions = if is_sample {
-        r#"<button type="button" class="button" data-card-nav="team">View sample roster</button>"#
-            .to_string()
-    } else {
-        format!(
-            r#"<button type="button" class="button primary" data-native-claim="{}">Add / claim</button><button type="button" class="button" data-card-nav="team">Manage roster</button>"#,
-            escape_html(player_id)
-        )
-    };
-
-    dialog.set_inner_html(&format!(
-        r#"<header><h2>{}</h2><button type="button" class="icon-button" data-card-close aria-label="Close player card">×</button></header>
-<p class="saved-dialog-error" role="alert"></p>
-<div class="player-card" style="--team-primary:{primary};--team-secondary:{secondary};--team-ink:{ink}">
-  <section class="player-card-hero" id="player-research-hero"></section>
-  <div class="player-card-metrics" id="player-research-metrics"></div>
-  <details class="player-availability"><summary>League availability</summary><p>{}</p></details>
-  <div class="player-card-tabs" role="tablist" aria-label="Player information">{tab_buttons}</div>
-  <section id="player-tab-panel" role="tabpanel" tabindex="0"></section>
-  <footer class="player-card-actions">{footer_actions}<button type="button" class="button" id="player-watch" disabled>Loading watchlist</button></footer>
-</div>"#,
-        escape_html(&base_name),
-        if is_sample {
-            "Sample 12-team PPR workspace. Practice lineup changes stay in this browser."
-        } else {
-            "Saved league workspace. Availability reflects your selected league."
-        }
-    ));
-
-    if let Some(body) = doc.body() {
-        let _ = body.append_child(&dialog);
-    }
-
-    let pid_rc = Rc::new(player_id.to_string());
-    let league_id_rc = Rc::new(selected_league_id);
-
-    // Helper: render current state into dialog DOM
-    let render_fn = {
-        let d_r = dialog.clone();
-        let st_r = Rc::clone(state);
-        let pid_r = Rc::clone(&pid_rc);
-        let lid_r = Rc::clone(&league_id_rc);
-        Rc::new(move || {
-            if !d_r.is_connected() {
-                return;
-            }
-            render_card_contents(&d_r, &st_r, &pid_r, week, is_sample, lid_r.as_deref());
-        })
-    };
-
-    // Helper: load research payload for (player_id, season, week)
-    let load_research = {
-        let d_l = dialog.clone();
-        let st_l = Rc::clone(state);
-        let pid_l = Rc::clone(&pid_rc);
-        let render_l = Rc::clone(&render_fn);
-        Rc::new(move || {
-            let (season, seq) = {
-                let mut st = st_l.borrow_mut();
-                let seq = st.next_seq();
-                let season = st.player_card.season;
-                st.player_card.research = PlayerCardResearchState::Loading { seq };
-                (season, seq)
-            };
-            render_l();
-
-            let week=if season==initial_season{week}else{18};
-            let url = format!(
-                "/api/players/{}/research?season={season}&week={week}",
-                encode_uri(&pid_l)
-            );
-            let pid_l_async=pid_l.clone();
-            let d_async = d_l.clone();
-            let st_async = Rc::clone(&st_l);
-            let render_async = Rc::clone(&render_l);
-            spawn_local(async move {
-                let res = api_get(&url).await;
-                if !d_async.is_connected() {
-                    return;
-                }
-                let still_current = matches!(
-                    st_async.borrow().player_card.research,
-                    PlayerCardResearchState::Loading { seq: cur } if cur == seq
-                );
-                if !still_current {
-                    return;
-                }
-                match res {
-                    Ok(data) if data.pointer("/player/id").and_then(Value::as_str)==Some(pid_l_async.as_str()) && data.get("season").is_none_or(|y|y.as_i64()==Some(season.into())) && data.get("week").is_none_or(|w|w.as_u64()==Some(week.into())) => {
-                        st_async.borrow_mut().player_card.research =
-                            PlayerCardResearchState::Ready { data };
-                    }
-                    Ok(_) => {
-                        st_async.borrow_mut().player_card.research =
-                            PlayerCardResearchState::Failed(RESEARCH_FAILED.to_string());
-                    }
-                    Err(e) => {
-                        st_async.borrow_mut().player_card.research =
-                            PlayerCardResearchState::Failed(e.message);
-                    }
-                }
-                render_async();
-            });
-        })
-    };
-
-    // Fetch watchlist status
-    {
-        let d_w = dialog.clone();
-        let st_w = Rc::clone(state);
-        let pid_w = Rc::clone(&pid_rc);
-        spawn_local(async move {
-            let res = if is_sample { Ok(json!(crate::shell::watched())) } else { api_get("/api/watchlist").await };
-            if !d_w.is_connected() {
-                return;
-            }
-            let next_watch = match res {
-                Ok(val) => {
-                    let watched = val
-                        .as_array()
-                        .map(|arr| arr.iter().any(|x| x.as_str() == Some(pid_w.as_str())))
-                        .unwrap_or(false);
-                    if watched {
-                        PlayerCardWatchState::Watched
-                    } else {
-                        PlayerCardWatchState::NotWatched
-                    }
-                }
-                Err(e) => PlayerCardWatchState::Failed(e.message),
-            };
-            st_w.borrow_mut().player_card.watch = next_watch;
-            sync_watch_button(&d_w, &st_w);
-        });
-    }
-
-    let mut listeners:Vec<(Element,&str,wasm_bindgen::JsValue)>=vec![];
-    // Delegated click handler inside dialog
-    {
-        let d_c = dialog.clone();
-        let st_c = Rc::clone(state);
-        let pid_c = Rc::clone(&pid_rc);
-        let render_c = Rc::clone(&render_fn);
-        let load_c = Rc::clone(&load_research);
-        let on_click = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
-            let Some(target) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
-                return;
-            };
-
-            if target == *d_c.unchecked_ref::<Element>()
-                || target.closest("[data-card-close]").ok().flatten().is_some()
-            {
-                d_c.close();
-                return;
-            }
-
-            if let Some(nav_btn) = target.closest("[data-card-nav]").ok().flatten() {
-                let dest = nav_btn
-                    .get_attribute("data-card-nav")
-                    .unwrap_or_else(|| "team".to_string());
-                d_c.close();
-                if let Some(route) = Route::from_id(&dest){ navigate(route); }
-                return;
-            }
-
-            if let Some(tab_btn) = target.closest("[data-player-tab]").ok().flatten() {
-                let tab_str = tab_btn.get_attribute("data-player-tab").unwrap_or_default();
-                let next_tab = PlayerCardTab::parse(&tab_str);
-                st_c.borrow_mut().player_card.active_tab = next_tab;
-                if let Ok(all_tabs) = d_c.query_selector_all("[data-player-tab]") {
-                    for i in 0..all_tabs.length() {
-                        if let Some(el) = all_tabs.get(i).and_then(|n| n.dyn_into::<Element>().ok())
-                        {
-                            let is_sel = el.get_attribute("data-player-tab").as_deref()
-                                == Some(next_tab.as_str());
-                            let _ = el.set_attribute(
-                                "aria-selected",
-                                if is_sel { "true" } else { "false" },
-                            );
-                            let _ = el.set_attribute("tabindex", if is_sel { "0" } else { "-1" });
-                        }
-                    }
-                }
-                render_c();
-                return;
-            }
-
-            if let Some(grp_btn) = target.closest("[data-player-group]").ok().flatten() {
-                let g = grp_btn
-                    .get_attribute("data-player-group")
-                    .unwrap_or_default();
-                st_c.borrow_mut().player_card.stat_group = StatGroup::parse(&g);
-                render_c();
-                return;
-            }
-
-            if target
-                .closest("[data-player-refresh]")
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                load_c();
-                return;
-            }
-
-            if target.closest("#player-watch").ok().flatten().is_some() {
-                let currently_watched = match st_c.borrow().player_card.watch {
-                    PlayerCardWatchState::Watched => true,
-                    PlayerCardWatchState::NotWatched => false,
-                    _ => return,
-                };
-                let want_saved = !currently_watched;
-                if is_sample {
-                    crate::shell::set_watched(&pid_c,want_saved);
-                    st_c.borrow_mut().player_card.watch=if want_saved { PlayerCardWatchState::Watched } else { PlayerCardWatchState::NotWatched };
-                    sync_watch_button(&d_c,&st_c);
-                    return;
-                }
-                st_c.borrow_mut().player_card.watch = PlayerCardWatchState::Toggling;
-                sync_watch_button(&d_c, &st_c);
-
-                let d_w = d_c.clone();
-                let st_w = Rc::clone(&st_c);
-                let pid_w = Rc::clone(&pid_c);
-                spawn_local(async move {
-                    let result=api_post(
-                        "/api/watchlist",
-                        &json!({ "player": *pid_w, "saved": want_saved }),
-                    )
-                    .await;
-                    if !d_w.is_connected(){return;}
-                    match result {
-                        Ok(_) => {
-                            st_w.borrow_mut().player_card.watch = if want_saved {
-                                PlayerCardWatchState::Watched
-                            } else {
-                                PlayerCardWatchState::NotWatched
-                            };
-                        }
-                        Err(err) => {
-                            st_w.borrow_mut().player_card.watch = if currently_watched {
-                                PlayerCardWatchState::Watched
-                            } else {
-                                PlayerCardWatchState::NotWatched
-                            };
-                            if let Some(err_el) = d_w.query_selector(".saved-dialog-error").ok().flatten() {
-                                err_el.set_text_content(Some(&err.message));
-                            }
-                        }
-                    }
-                    sync_watch_button(&d_w, &st_w);
-                });
-            }
-        });
-        let _ = dialog.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref());
-        listeners.push((dialog.clone().unchecked_into(),"click",on_click.into_js_value()));
-    }
-
-    // Delegated change handler (season dropdown + compare dropdown)
-    {
-        let d_ch = dialog.clone();
-        let st_ch = Rc::clone(state);
-        let render_ch = Rc::clone(&render_fn);
-        let load_ch = Rc::clone(&load_research);
-        let on_change = Closure::<dyn FnMut(Event)>::new(move |e: Event| {
-            let Some(target) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
-                return;
-            };
-
-            if target.has_attribute("data-player-season") {
-                if let Some(sel) = target.dyn_ref::<HtmlSelectElement>() {
-                    if let Ok(yr) = sel.value().parse::<i32>() {
-                        {
-                            let mut st = st_ch.borrow_mut();
-                            st.player_card.season = yr;
-                            st.player_card.compare = PlayerCardCompareState::Idle;
-                        }
-                        load_ch();
-                    }
-                }
-                return;
-            }
-
-            if target.id() == "player-compare" {
-                let target_id = target
-                    .dyn_ref::<HtmlSelectElement>()
-                    .map(|s| s.value())
-                    .unwrap_or_default();
-                if target_id.is_empty() {
-                    st_ch.borrow_mut().player_card.compare = PlayerCardCompareState::Idle;
-                    render_ch();
-                    return;
-                }
-                let (season, seq) = {
-                    let mut st = st_ch.borrow_mut();
-                    let seq = st.next_seq();
-                    let season = st.player_card.season;
-                    st.player_card.compare = PlayerCardCompareState::Loading {
-                        target_id: target_id.clone(),
-                        seq,
-                    };
-                    (season, seq)
-                };
-                render_ch();
-
-                let week=if season==initial_season{week}else{18};
-let url = format!(
-                    "/api/players/{}/research?season={season}&week={week}",
-                    encode_uri(&target_id)
-                );
-                let d_cmp = d_ch.clone();
-                let st_cmp = Rc::clone(&st_ch);
-                let render_cmp = Rc::clone(&render_ch);
-                let tid_cmp = target_id;
-                spawn_local(async move {
-                    let res = api_get(&url).await;
-                    if !d_cmp.is_connected() {
-                        return;
-                    }
-                    let still_current = matches!(
-                        &st_cmp.borrow().player_card.compare,
-                        PlayerCardCompareState::Loading { seq: cur, .. } if *cur == seq
-                    );
-                    if !still_current {
-                        return;
-                    }
-                    match res {
-                        Ok(data) if data.pointer("/player/id").and_then(Value::as_str)==Some(tid_cmp.as_str()) && data.get("season").is_none_or(|y|y.as_i64()==Some(season.into())) && data.get("week").is_none_or(|w|w.as_u64()==Some(week.into())) => {
-                            st_cmp.borrow_mut().player_card.compare =
-                                PlayerCardCompareState::Ready {
-                                    target_id: tid_cmp,
-                                    data,
-                                };
-                        }
-                        _ => {
-                            st_cmp.borrow_mut().player_card.compare =
-                                PlayerCardCompareState::Failed(
-                                    "Comparison research unavailable.".to_string(),
-                                );
-                        }
-                    }
-                    render_cmp();
-                });
-            }
-        });
-        let _ =
-            dialog.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
-        listeners.push((dialog.clone().unchecked_into(),"change",on_change.into_js_value()));
-    }
-
-    // Delegated submit handler for Discussion comments
-    {
-        let d_sub = dialog.clone();
-        let pid_sub = Rc::clone(&pid_rc);
-        let lid_sub = Rc::clone(&league_id_rc);
-        let on_submit = Closure::<dyn FnMut(Event)>::new(move |e: Event| {
-            let Some(form) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
-                return;
-            };
-            if form.id() != "player-comment-form" {
-                return;
-            }
-            e.prevent_default();
-            let Some(league_id) = lid_sub.as_deref() else {
-                return;
-            };
-            let textarea = form
-                .query_selector("textarea[name=\"body\"]")
-                .ok()
-                .flatten()
-                .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok());
-            let body_text = textarea
-                .as_ref()
-                .map(|t| t.value().trim().to_string())
-                .unwrap_or_default();
-            if body_text.is_empty() {
-                return;
-            }
-            let url = format!("/api/leagues/{}/player-comments", encode_uri(league_id));
-            let pid_post = pid_sub.to_string();
-            let d_post = d_sub.clone();
-            let lid_post = league_id.to_string();
-            spawn_local(async move {
-                match api_post(&url, &json!({ "player": pid_post, "body": body_text })).await {
-                    Ok(_) => {
-                        if let Some(ta) = textarea {
-                            ta.set_value("");
-                        }
-                        load_league_comments(&d_post, &lid_post, &pid_post);
-                    }
-                    Err(err) => {
-                        if let Some(err_el) =
-                            d_post.query_selector(".saved-dialog-error").ok().flatten()
-                        {
-                            err_el.set_text_content(Some(&err.message));
-                        }
-                    }
-                }
-            });
-        });
-        let _ =
-            dialog.add_event_listener_with_callback("submit", on_submit.as_ref().unchecked_ref());
-        listeners.push((dialog.clone().unchecked_into(),"submit",on_submit.into_js_value()));
-    }
-
-    // Keyboard roving on [role="tablist"]
-    if let Some(tablist) = dialog.query_selector(r#"[role="tablist"]"#).ok().flatten() {
-        let d_kb = dialog.clone();
-        let on_key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |e: KeyboardEvent| {
-            let key = e.key();
-            if !matches!(key.as_str(), "ArrowRight" | "ArrowLeft" | "Home" | "End") {
-                return;
-            }
-            let Ok(list) = d_kb.query_selector_all(r#"[role="tab"]"#) else {
-                return;
-            };
-            let len = list.length() as usize;
-            if len == 0 {
-                return;
-            }
-            let active = document().and_then(|d| d.active_element());
-            let mut cur = 0usize;
-            for i in 0..len {
-                if let Some(el) = list.get(i as u32).and_then(|n| n.dyn_into::<Element>().ok()) {
-                    if active.as_ref() == Some(&el) {
-                        cur = i;
-                        break;
-                    }
-                }
-            }
-            let next = match key.as_str() {
-                "ArrowRight" => (cur + 1) % len,
-                "ArrowLeft" => (cur + len - 1) % len,
-                "Home" => 0,
-                "End" => len - 1,
-                _ => cur,
-            };
-            e.prevent_default();
-            if let Some(el) = list
-                .get(next as u32)
-                .and_then(|n| n.dyn_into::<HtmlElement>().ok())
-            {
-                let opts = FocusOptions::new();
-                opts.set_prevent_scroll(true);
-                let _ = el.focus_with_options(&opts);
-                el.click();
-            }
-        });
-        let _ =
-            tablist.add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref());
-        listeners.push((tablist.clone().unchecked_into(),"keydown",on_key.into_js_value()));
-    }
-
-    // Close cleanup: clear timers & transition OverlayState -> None
-    {
-        let st_cl = Rc::clone(state);
-        let d_cl = dialog.clone();
-        let on_close = Closure::once(move || {
-            for (element,event,callback) in listeners{
-                let _=element.remove_event_listener_with_callback(event,callback.unchecked_ref());
-            }
-            if !d_cl.is_connected(){return;}
-            clear_refresh_timer();
-            d_cl.remove();
-            let focus_sel = {
-             let mut st=st_cl.borrow_mut();
-             st.player_card=PlayerCardState::default();
-             if matches!(st.overlay,OverlayState::PlayerCard{..}) {st.overlay.close()} else {None}
-            };
-            if let Some(sel) = focus_sel {
-                if let Some(el) = document().and_then(|d| d.query_selector(&sel).ok().flatten()) {
-                    if let Some(html) = el.dyn_ref::<HtmlElement>() {
-                        let opts = FocusOptions::new();
-                        opts.set_prevent_scroll(true);
-                        let _ = html.focus_with_options(&opts);
-                    }
-                }
-            }
-            dispatch_custom_event("playbook:player-card-closed", &json!({}));
-        });
-        let _ = dialog.add_event_listener_with_callback("close", on_close.as_ref().unchecked_ref());
-        on_close.forget();
-    }
-
-    let opener = crate::sheet::opener();
-    let _ = dialog.show_modal();
-    crate::sheet::opened(&dialog,opener);
-    render_fn();
-    load_research();
+    format!(r#"<div class="player-news-list">{articles}</div>"#)
 }
 
-// ---------------------------------------------------------------------------
-// Internal render helpers
-// ---------------------------------------------------------------------------
-
-fn sync_watch_button(dialog: &HtmlDialogElement, state: &SharedState) {
-    let Some(btn) = dialog
-        .query_selector("#player-watch")
-        .ok()
-        .flatten()
-        .and_then(|el| el.dyn_into::<HtmlButtonElement>().ok())
-    else {
-        return;
+fn sources(card: &Card, view: &View) -> String {
+    let pack = card.research.data().unwrap_or(&Value::Null);
+    let provider = |s: &Value| {
+        let name = if s.is_string() { s.clone() } else { first_yes([s.at("provider"), s.at("name"), s.at("source"), &json!("Provider")]) };
+        let at = if s.has("asOf") { format!(" / {}", esc(&date(s.at("asOf")))) } else { String::new() };
+        format!("<p>{}{at}</p>", esc(&name.text()))
     };
-    match &state.borrow().player_card.watch {
-        PlayerCardWatchState::Toggling => {
-            btn.set_disabled(true);
-            btn.set_text_content(Some("Saving…"));
-        }
-        PlayerCardWatchState::Watched => {
-            btn.set_disabled(false);
-            btn.set_text_content(Some("Watching"));
-            let _ = btn.set_attribute("aria-pressed", "true");
-        }
-        PlayerCardWatchState::NotWatched => {
-            btn.set_disabled(false);
-            btn.set_text_content(Some("Watch player"));
-            let _ = btn.set_attribute("aria-pressed", "false");
-        }
-        PlayerCardWatchState::Failed(_) => {
-            btn.set_disabled(true);
-            btn.set_text_content(Some("Watchlist unavailable"));
-        }
-    }
+    let missing: Vec<String> = pack
+        .at("missing")
+        .list()
+        .iter()
+        .map(|m| if m.is_string() { m.text() } else { first_yes([m.at("field"), m.at("reason"), &json!("Unspecified")]).text() })
+        .collect();
+    format!(
+        r#"<details class="player-source-details"><summary>Sources and data coverage</summary><p>{}. Provider values are separate from Playbook model forecasts and finalized league scoring. Missing values are dashes, not zero.</p><p>Retrieved {}{}. {}</p>{}{}</details>"#,
+        card.history_label(),
+        esc(&date(&view.as_of)),
+        pick(view.stale, " / Stale data", ""),
+        pick(matches!(card.research, Research::Failed { .. }), RESEARCH_FAILED, ""),
+        pack.at("sources").list().iter().map(provider).collect::<String>(),
+        if missing.is_empty() { String::new() } else { format!("<p>Unavailable: {}</p>", esc(&missing.join(", "))) },
+    )
 }
 
-fn extract_history(pack: Option<&Value>) -> Vec<(i64, Option<f64>, String, Option<Value>)> {
-    pack.and_then(|p| p.get("history"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|row| {
-                    let wk = row.get("week").and_then(Value::as_i64).unwrap_or(0);
-                    let pts = row.get("points").and_then(Value::as_f64);
-                    let opp = row
-                        .get("opponent")
-                        .and_then(Value::as_str)
-                        .unwrap_or("—")
-                        .to_string();
-                    let stats = row.get("stats").cloned();
-                    (wk, pts, opp, stats)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+fn chart(card: &Card, view: &View) -> String {
+    let rows: Vec<Value> = card.history(view).into_iter().filter(|r| r.n("points").is_some()).collect();
+    if rows.is_empty() {
+        return empty(
+            "No game history returned",
+            "Past games will appear when the provider has season records for this player.",
+        );
+    }
+    let mean = scored(&rows).iter().sum::<f64>() / rows.len() as f64;
+    let values: Vec<Value> = rows
+        .iter()
+        .map(|r| json!({"label": format!("Week {}", r.s("week")), "model": r.at("points"), "baseline": mean}))
+        .collect();
+    let labels = json!({"model": "Actual PPR", "baseline": "Recorded-week mean", "context": card.history_label()});
+    format!(
+        r#"<div class="bklit-slot" data-bklit-chart="bars" data-values="{}" data-labels="{}"></div>"#,
+        esc(&Value::Array(values).to_string()),
+        esc(&labels.to_string()),
+    )
 }
 
-fn render_card_contents(
-    dialog: &HtmlDialogElement,
-    state: &SharedState,
-    player_id: &str,
-    week: u8,
-    is_sample: bool,
-    league_id: Option<&str>,
-) {
-    let card_state = state.borrow().player_card.clone();
-    let week=if card_state.season==2026 {week} else {18};
-    let pack = match &card_state.research {
-        PlayerCardResearchState::Ready { data } => Some(data),
-        _ => None,
-    };
-
-    let (base_name, base_pos, base_team) = resolve_player_meta(player_id);
-    let p_obj = pack.and_then(|d| d.get("player"));
-    let name = p_obj
-        .and_then(|p| p.get("name"))
-        .and_then(Value::as_str)
-        .unwrap_or(&base_name);
-    let pos = p_obj
-        .and_then(|p| p.get("pos"))
-        .and_then(Value::as_str)
-        .unwrap_or(&base_pos);
-    let team = p_obj
-        .and_then(|p| p.get("team"))
-        .and_then(Value::as_str)
-        .unwrap_or(&base_team);
-    let number = p_obj.and_then(|p| p.get("number")).and_then(Value::as_i64);
-    let bye = p_obj.and_then(|p| p.get("bye")).and_then(Value::as_i64);
-    let sleeper_id = p_obj.and_then(|p| p.get("sleeperId")).and_then(Value::as_str);
-
-    // Hero
-    let portrait_html = if has_local_portrait(player_id) {
-        let local = format!("portraits/{}.jpg", escape_html(player_id));
-        let fallback = sleeper_id
-            .map(|sid| {
-                format!(
-                    r#"this.onerror=null;this.src='https://sleepercdn.com/content/nfl/players/{}.jpg'"#,
-                    escape_html(sid)
-                )
-            })
-            .unwrap_or_else(|| "this.remove()".to_string());
-        format!(r#"<img class="player-card-portrait" src="{local}" alt="" onerror="{fallback}">"#)
-    } else if let Some(sid) = sleeper_id {
-        format!(
-            r#"<img class="player-card-portrait" src="https://sleepercdn.com/content/nfl/players/{}.jpg" alt="" onerror="this.remove()">"#,
-            escape_html(sid)
-        )
-    } else {
-        String::new()
-    };
-
-    let logo_team = if team.is_empty() {
-        "nfl".to_string()
-    } else {
-        team.to_ascii_lowercase()
-    };
-    let ownership=if is_sample {crate::shell::owner_of(player_id).map(|m|format!("Rostered by {} / ",escape_html(&m.label))).unwrap_or_else(||"Free agent / ".into())} else {String::new()};
-    let num_str = number.map(|n| format!(" #{n}")).unwrap_or_default();
-    let bye_str = bye.map(|b| format!(" / Bye {b}")).unwrap_or_default();
-
-    if let Some(hero) = dialog
-        .query_selector("#player-research-hero")
-        .ok()
-        .flatten()
-    {
-        hero.set_inner_html(&format!(
-            r#"<img class="player-club-mark" src="https://a.espncdn.com/i/teamlogos/nfl/500/{}.png" alt=""><div class="player-card-hero-copy"><span>{}{num_str} / {}{bye_str}</span><h3>{}</h3><p>{ownership}{} regular season / Sleeper PPR</p></div>{portrait_html}"#,
-            escape_html(&logo_team),
-            escape_html(if pos.is_empty() { "Position unavailable" } else { pos }),
-            escape_html(if team.is_empty() { "Team unavailable" } else { team }),
-            escape_html(name),
-            card_state.season,
-        ));
-    }
-
-    // 5-tile metrics strip (#player-research-metrics) with pure-Rust sparkline
-    let history = extract_history(pack);
-    let scored: Vec<f64> = history.iter().filter_map(|(_, pts, _, _)| *pts).collect();
-    let metrics = pack.and_then(|d| d.get("metrics"));
-    let pos_rank = metrics
-        .and_then(|m| m.get("positionRank"))
-        .and_then(Value::as_i64);
-    let season_pts = metrics
-        .and_then(|m| m.get("seasonPoints"))
-        .and_then(Value::as_f64)
-        .or_else(|| {
-            if scored.is_empty() {
-                None
-            } else {
-                Some(scored.iter().sum())
-            }
-        });
-    let avg_pts = metrics
-        .and_then(|m| m.get("averagePoints"))
-        .and_then(Value::as_f64)
-        .or_else(|| {
-            if scored.is_empty() {
-                None
-            } else {
-                Some(scored.iter().sum::<f64>() / scored.len() as f64)
-            }
-        });
-    let rostered_pct = metrics
-        .and_then(|m| m.get("rosteredPercent"))
-        .and_then(Value::as_f64);
-    let spark_svg = render_sparkline_svg(&scored);
-
-    if let Some(m_el) = dialog
-        .query_selector("#player-research-metrics")
-        .ok()
-        .flatten()
-    {
-        let rank_txt = pos_rank
-            .map(|r| format!("{} {r}", escape_html(pos)))
-            .unwrap_or_else(|| "—".to_string());
-        let bye_txt = bye
-            .map(|b| b.to_string())
-            .unwrap_or_else(|| "—".to_string());
-        m_el.set_inner_html(&format!(
-            r#"<div><strong>{rank_txt}</strong><small>Position rank</small></div><div><strong>{}{spark_svg}</strong><small>Average PPR</small></div><div><strong>{}</strong><small>Season PPR</small></div><div><strong>{}</strong><small>Rostered</small></div><div><strong>{bye_txt}</strong><small>Bye week</small></div>"#,
-            fmt_num(avg_pts, 1),
-            fmt_num(season_pts, 1),
-            fmt_pct(rostered_pct),
-        ));
-    }
-
-    // Current matchup & estimate
-    let current = pack.and_then(|d| d.get("current"));
-    let game = current.and_then(|c| c.get("game"));
-    let actual_pts = current.and_then(|c| c.get("actual")).and_then(Value::as_f64);
-    let baseline_pts = current
-        .and_then(|c| c.get("baseline"))
-        .and_then(Value::as_f64);
-    let out_for_game = current
-        .and_then(|c| c.get("outForGame"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let live_est = estimate_from_clock(
-        actual_pts,
-        baseline_pts,
-        &GameClock::from_json(game.unwrap_or(&Value::Null)),
-        out_for_game,
-    );
-
-    let injury_text = p_obj
-        .and_then(|p| p.get("injury"))
-        .or_else(|| current.and_then(|c| c.get("injury")))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let injury_tone = if out_for_game || injury_text.to_ascii_lowercase().starts_with("out") {
-        "is-out"
-    } else if injury_text.to_ascii_lowercase().contains("ir") {
-        "is-ir"
-    } else if injury_text.to_ascii_lowercase().starts_with('q')
-        || injury_text.to_ascii_lowercase().starts_with('d')
-    {
-        "is-q"
-    } else if !injury_text.is_empty() {
-        "is-reported"
-    } else {
-        ""
-    };
-    let injury_badge = format!(
-        r#"<span class="player-injury-status {injury_tone}">{}</span>"#,
-        escape_html(if out_for_game {
-            "Out for game"
-        } else if injury_text.is_empty() {
-            "Status not reported"
-        } else {
-            &injury_text
-        })
-    );
-
-    let game_name = game
-        .and_then(|g| g.get("name").or_else(|| g.get("opponent")))
-        .and_then(Value::as_str)
-        .unwrap_or("Matching NFL game unavailable");
-    let game_detail = game
-        .and_then(|g| g.get("detail"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-
-    let matchup_html = format!(
-        r#"<section class="player-current-matchup"><div class="player-match-top"><div><h4>Week {week} matchup</h4><p>{}</p><p>{}</p></div>{injury_badge}</div><div class="player-current-numbers"><div><strong>{}</strong><small>Week {week} PPR</small></div><div><strong>{}</strong><small>Live projection</small></div><div><strong>{}</strong><small>Baseline projection</small></div></div></section>"#,
-        escape_html(game_name),
-        escape_html(game_detail),
-        fmt_num(actual_pts, 1),
-        fmt_num(live_est.value, 1),
-        fmt_num(baseline_pts, 1),
-    );
-
-    let status_html = match &card_state.research {
-        PlayerCardResearchState::Loading { .. } => {
-            r#"<p class="player-card-status" role="status"><span class="pb-shimmer-text">Loading player research…</span></p>"#.to_string()
+fn status(research: &Research) -> String {
+    match research {
+        Research::Loading { .. } => {
+            r#"<p class="player-card-status" role="status"><span class="pb-shimmer-text">Loading player research…</span></p>"#.into()
         }
-        PlayerCardResearchState::Failed(_) => format!(
+        Research::Failed { .. } => format!(
             r#"<p class="player-card-status is-error" role="status">{RESEARCH_FAILED} <button type="button" class="button small" data-player-refresh>Retry</button></p>"#
         ),
-        _ => String::new(),
-    };
-
-    let sources_html = r#"<details class="player-source-details"><summary>Sources and data coverage</summary><p>Sleeper PPR reference. Provider values are separate from Playbook model forecasts and finalized league scoring. Missing values are dashes, not zero.</p></details>"#;
-
-    let render_news_list = |limit: usize| -> String {
-        let items: Vec<&Value> = pack
-            .and_then(|d| d.get("news"))
-            .and_then(Value::as_array)
-            .map(|a| a.iter().take(limit).collect())
-            .unwrap_or_default();
-        if items.is_empty() {
-            return r#"<div class="player-card-empty"><h4>No player headlines returned</h4><p>The current source batch has no matched report for this player.</p></div>"#.to_string();
-        }
-        let articles: String = items
-            .iter()
-            .map(|a| {
-                let url = a
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .filter(|u| u.starts_with("https://"))
-                    .unwrap_or("#");
-                let hl = a
-                    .get("headline")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Headline");
-                let sum = a.get("summary").and_then(Value::as_str).unwrap_or("");
-                let pub_at = a.get("published").and_then(Value::as_str).unwrap_or("");
-                format!(
-                    r#"<article class="player-news-item"><a href="{}" target="_blank" rel="noopener noreferrer">{}</a>{}<time>{}</time></article>"#,
-                    escape_html(url),
-                    escape_html(hl),
-                    if sum.is_empty() {
-                        String::new()
-                    } else {
-                        format!("<p>{}</p>", escape_html(sum))
-                    },
-                    escape_html(pub_at),
-                )
-            })
-            .collect();
-        format!(r#"<div class="player-news-list">{articles}</div>"#)
-    };
-
-    let panel_html = match card_state.active_tab {
-        PlayerCardTab::Overview => {
-            let fact = |label: &str, val: Option<String>| {
-                format!(
-                    r#"<div><dt>{label}</dt><dd>{}</dd></div>"#,
-                    escape_html(val.as_deref().unwrap_or("—"))
-                )
-            };
-            let age = p_obj
-                .and_then(|p| p.get("age"))
-                .and_then(Value::as_i64)
-                .map(|n| n.to_string());
-            let height = p_obj.and_then(|p| p.get("height")).and_then(|v| {
-                v.as_i64()
-                    .map(|h| format!("{} ft {} in", h / 12, h % 12))
-                    .or_else(|| v.as_str().map(ToString::to_string))
-            });
-            let weight = p_obj
-                .and_then(|p| p.get("weight"))
-                .and_then(Value::as_i64)
-                .map(|w| format!("{w} lb"));
-            let college = p_obj
-                .and_then(|p| p.get("college"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            let exp = p_obj
-                .and_then(|p| p.get("experience"))
-                .and_then(Value::as_i64)
-                .map(|y| format!("{y} years"));
-            let started = metrics
-                .and_then(|m| m.get("startedPercent"))
-                .and_then(Value::as_f64)
-                .map(|p| format!("{p:.1}%"));
-
-            let chart_html = if scored.is_empty() {
-                r#"<div class="player-card-empty"><h4>No game history returned</h4><p>Past games will appear when the provider has season records for this player.</p></div>"#.to_string()
-            } else {
-                let mean = scored.iter().sum::<f64>() / scored.len() as f64;
-                let pts: Vec<ChartPoint> = history
-                    .iter()
-                    .filter(|(_, p, _, _)| p.is_some())
-                    .map(|(wk, p, _, _)| ChartPoint {
-                        label: format!("Week {wk}"),
-                        model: *p,
-                        baseline: Some((mean * 10.0).round() / 10.0),
-                        date: None,
-                    })
-                    .collect();
-                let lbls = ChartLabels {
-                    model: "Actual PPR".to_string(),
-                    baseline: Some("Recorded-week mean".to_string()),
-                    context: "Sleeper PPR reference".to_string(),
-                };
-                format!(
-                    r#"<div class="bklit-slot" data-bklit-chart="bars" data-values="{}" data-labels="{}"></div>"#,
-                    escape_html(&serde_json::to_string(&pts).unwrap_or_default()),
-                    escape_html(&serde_json::to_string(&lbls).unwrap_or_default()),
-                )
-            };
-
-            let sched_html = pack
-                .and_then(|d| d.get("schedule"))
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    let upcoming: String = arr
-                        .iter()
-                        .filter(|g| g.get("week").and_then(Value::as_u64).unwrap_or(0) >= week as u64)
-                        .take(6)
-                        .map(|g| {
-                            let gw = g.get("week").and_then(Value::as_u64).unwrap_or(0);
-                            let opp = g.get("opponent").and_then(Value::as_str).unwrap_or("—");
-                            let ha = if g.get("homeAway").and_then(Value::as_str) == Some("away") {
-                                "@"
-                            } else {
-                                "vs"
-                            };
-                            let proj = g.get("projection").and_then(Value::as_f64);
-                            format!(
-                                r#"<article><strong>Week {gw} {ha} {}</strong><small>{}</small></article>"#,
-                                escape_html(opp),
-                                proj.map(|v| format!("{v:.1} projected PPR"))
-                                    .unwrap_or_else(|| "Projection unavailable".to_string())
-                            )
-                        })
-                        .collect();
-                    if upcoming.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            r#"<div class="player-schedule-strip" aria-label="Player schedule">{upcoming}</div>"#
-                        )
-                    }
-                })
-                .unwrap_or_default();
-
-            format!(
-                r#"{status_html}<div class="player-research-grid"><div>{matchup_html}<dl class="player-profile-facts">{}{}{}{}{}{}</dl></div><section class="player-history-chart"><h4>Weekly performance</h4>{chart_html}</section></div>{sched_html}<section><h4>Latest player news</h4>{}</section>{sources_html}"#,
-                fact("Age", age),
-                fact("Height", height),
-                fact("Weight", weight),
-                fact("College", college),
-                fact("Experience", exp),
-                fact("Started", started),
-                render_news_list(2),
-            )
-        }
-        PlayerCardTab::News => {
-            format!(
-                r#"{status_html}<h4>Player news</h4>{}{sources_html}"#,
-                render_news_list(20)
-            )
-        }
-        PlayerCardTab::GameLog | PlayerCardTab::Stats => {
-            let years_opts: String = [2026_i32, 2025, 2024]
-                .iter()
-                .map(|&y| {
-                    format!(
-                        r#"<option value="{y}"{}>{y}</option>"#,
-                        if y == card_state.season { " selected" } else { "" }
-                    )
-                })
-                .collect();
-            let grp_btns: String = [
-                (StatGroup::All, "All"),
-                (StatGroup::Passing, "Passing"),
-                (StatGroup::Rushing, "Rushing"),
-                (StatGroup::Receiving, "Receiving"),
-                (StatGroup::Fantasy, "Misc"),
-            ]
-            .iter()
-            .map(|&(g, lbl)| {
-                let on = card_state.stat_group == g;
-                format!(
-                    r#"<button type="button" class="button" data-player-group="{}" aria-pressed="{on}">{lbl}</button>"#,
-                    g.as_str()
-                )
-            })
-            .collect();
-
-            let cols = stat_columns(card_state.stat_group);
-            let head_cols: String = cols
-                .iter()
-                .map(|(_, lbl)| format!("<th>{lbl}</th>"))
-                .collect();
-            let body_rows = if history.is_empty() {
-                format!(
-                    r#"<tr><td colspan="{}">No recorded rows for this season.</td></tr>"#,
-                    3 + cols.len()
-                )
-            } else {
-                history
-                    .iter()
-                    .map(|(wk, pts, opp, stats)| {
-                        let cells: String = cols
-                            .iter()
-                            .map(|(key, _)| {
-                                let v = stats
-                                    .as_ref()
-                                    .and_then(|s| s.get(*key))
-                                    .and_then(Value::as_f64);
-                                format!("<td>{}</td>", fmt_num(v, 0))
-                            })
-                            .collect();
-                        format!(
-                            r#"<tr{}><td>{wk}</td><td>{}</td><td>{}</td>{cells}</tr>"#,
-                            if *wk == week as i64 {
-                                r#" class="player-live-row""#
-                            } else {
-                                ""
-                            },
-                            escape_html(opp),
-                            fmt_num(*pts, 1),
-                        )
-                    })
-                    .collect()
-            };
-
-            format!(
-                r#"{status_html}<div class="player-section-toolbar"><h4>{} regular season / {}</h4><label>Season<select data-player-season aria-label="Player season">{years_opts}</select></label></div><div class="player-stat-groups">{grp_btns}</div><div class="table-scroll"><table class="saved-data-table"><thead><tr><th>Week</th><th>Opponent</th><th>PPR</th>{head_cols}</tr></thead><tbody>{body_rows}</tbody></table></div>{sources_html}"#,
-                card_state.season,
-                escape_html(team),
-            )
-        }
-        PlayerCardTab::Projections => {
-            let rem_str = live_est
-                .fraction_remaining
-                .map(|f| format!("{}%", (f * 100.0).round() as i64))
-                .unwrap_or_else(|| "—".to_string());
-            let proj_rows = pack
-                .and_then(|d| d.get("projections"))
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    if arr.is_empty() {
-                        return String::new();
-                    }
-                    let rows: String = arr
-                        .iter()
-                        .map(|r| {
-                            let wk = r.get("week").and_then(Value::as_i64).unwrap_or(0);
-                            let opp = r.get("opponent").and_then(Value::as_str).unwrap_or("—");
-                            let pr = r.get("points").and_then(Value::as_f64);
-                            let act = history.iter().find(|(w, _, _, _)| *w == wk).and_then(|x| x.1);
-                            format!(
-                                r#"<tr><td>{wk}</td><td>{}</td><td>{}</td><td>{}</td></tr>"#,
-                                escape_html(opp),
-                                fmt_num(pr, 1),
-                                fmt_num(act, 1),
-                            )
-                        })
-                        .collect();
-                    format!(
-                        r#"<div class="table-scroll"><table class="saved-data-table"><thead><tr><th>Week</th><th>Opponent</th><th>Provider projection</th><th>Actual PPR</th></tr></thead><tbody>{rows}</tbody></table></div>"#
-                    )
-                })
-                .unwrap_or_default();
-
-            format!(
-                r#"{status_html}{matchup_html}<div class="player-profile-facts"><div><dt>Regulation remaining</dt><dd>{rem_str}</dd></div><div><dt>Formula</dt><dd>Actual + frozen baseline × remaining</dd></div></div><p class="player-card-status">Current points + frozen baseline × regulation time remaining. Out-for-game players and final games use actual points only. Missing inputs stay unavailable.</p>{proj_rows}{sources_html}"#
-            )
-        }
-        PlayerCardTab::Compare => {
-            let selected_target = match &card_state.compare {
-                PlayerCardCompareState::Loading { target_id, .. }
-                | PlayerCardCompareState::Ready { target_id, .. } => target_id.as_str(),
-                _ => "",
-            };
-            let mut opts = String::from(r#"<option value="">Choose a player</option>"#);
-            for p in SAMPLE_PLAYERS {
-                if p.id != player_id {
-                    opts.push_str(&format!(
-                        r#"<option value="{}"{}>{} / {} / {}</option>"#,
-                        escape_html(p.id),
-                        if p.id == selected_target { " selected" } else { "" },
-                        escape_html(p.name),
-                        p.pos,
-                        p.team
-                    ));
-                }
-            }
-            for p in sample_catalog().iter().take(60) {
-                if p.id != player_id && sample_player(&p.id).is_none() {
-                    opts.push_str(&format!(
-                        r#"<option value="{}"{}>{} / {} / {}</option>"#,
-                        escape_html(&p.id),
-                        if p.id == selected_target { " selected" } else { "" },
-                        escape_html(&p.name),
-                        escape_html(&p.pos),
-                        escape_html(&p.team)
-                    ));
-                }
-            }
-
-            let cmp_body = match &card_state.compare {
-                PlayerCardCompareState::Loading { .. } => {
-                    r#"<p role="status"><span class="pb-shimmer-text">Loading comparison…</span></p>"#.to_string()
-                }
-                PlayerCardCompareState::Failed(msg) => format!(
-                    r#"<p class="player-card-status is-error" role="status">{}</p>"#,
-                    escape_html(msg)
-                ),
-                PlayerCardCompareState::Ready { target_id, data } => {
-                    let other_name = data
-                        .get("player")
-                        .and_then(|p| p.get("name"))
-                        .and_then(Value::as_str)
-                        .unwrap_or(target_id);
-                    let oc = data.get("current");
-                    let om = data.get("metrics");
-                    let o_act = oc.and_then(|c| c.get("actual")).and_then(Value::as_f64);
-                    let o_base = oc.and_then(|c| c.get("baseline")).and_then(Value::as_f64);
-                    let o_season = om.and_then(|m| m.get("seasonPoints")).and_then(Value::as_f64);
-                    let o_avg = om.and_then(|m| m.get("averagePoints")).and_then(Value::as_f64);
-                    format!(
-                        r#"<div class="table-scroll"><table class="saved-data-table"><thead><tr><th>Metric</th><th>{}</th><th>{}</th></tr></thead><tbody><tr><td>Week {week} PPR</td><td>{}</td><td>{}</td></tr><tr><td>Live projection</td><td>{}</td><td>{}</td></tr><tr><td>Baseline projection</td><td>{}</td><td>{}</td></tr><tr><td>Season PPR</td><td>{}</td><td>{}</td></tr><tr><td>Average PPR</td><td>{}</td><td>{}</td></tr></tbody></table></div>"#,
-                        escape_html(name),
-                        escape_html(other_name),
-                        fmt_num(actual_pts, 1),
-                        fmt_num(o_act, 1),
-                        fmt_num(live_est.value, 1),
-                        fmt_num(o_act.or(o_base), 1),
-                        fmt_num(baseline_pts, 1),
-                        fmt_num(o_base, 1),
-                        fmt_num(season_pts, 1),
-                        fmt_num(o_season, 1),
-                        fmt_num(avg_pts, 1),
-                        fmt_num(o_avg, 1),
-                    )
-                }
-                _ => r#"<div class="player-card-empty"><h4>Choose a comparison</h4><p>Compare sourced current points and season performance.</p></div>"#.to_string(),
-            };
-
-            format!(
-                r#"<label class="player-compare-select">Compare with<select id="player-compare">{opts}</select></label><div id="player-comparison">{cmp_body}</div>{sources_html}"#
-            )
-        }
-        PlayerCardTab::Discussion => {
-            if is_sample || league_id.is_none() {
-                r#"<div class="player-card-empty"><h4>League discussion</h4><p>Sign in to a saved league to discuss this player. Your sample watchlist remains available.</p></div>"#.to_string()
-            } else {
-                r#"<div id="player-comments" role="status"><span class="pb-shimmer-text">Loading league discussion…</span></div><form id="player-comment-form"><label>Your league comment<textarea name="body" maxlength="1000" required></textarea></label><button class="button" type="submit">Post to league</button></form>"#.to_string()
-            }
-        }
-    };
-
-    if let Some(panel) = dialog.query_selector("#player-tab-panel").ok().flatten() {
-        let tab_idx = TABS
-            .iter()
-            .position(|(t, _)| *t == card_state.active_tab)
-            .unwrap_or(0);
-        let _ = panel.set_attribute("aria-labelledby", &format!("player-tab-{tab_idx}"));
-        panel.set_inner_html(&panel_html);
-        hydrate_charts(&panel);
+        Research::Ready { .. } | Research::Refreshing { .. } => String::new(),
     }
-
-    if card_state.active_tab == PlayerCardTab::Discussion && !is_sample {
-        if let Some(lid) = league_id {
-            load_league_comments(dialog, lid, player_id);
-        }
-    }
-
-    sync_watch_button(dialog, state);
 }
 
-fn load_league_comments(dialog: &HtmlDialogElement, league_id: &str, player_id: &str) {
-    let url = format!(
-        "/api/leagues/{}/player-comments?player={}",
-        encode_uri(league_id),
-        encode_uri(player_id)
-    );
-    let d_c = dialog.clone();
-    spawn_local(async move {
-        let res = api_get(&url).await;
-        if !d_c.is_connected() {
-            return;
+fn schedule(card: &Card, view: &View) -> String {
+    if view.schedule.is_empty() {
+        return String::new();
+    }
+    let week = f64::from(card.week());
+    let games: String = view
+        .schedule
+        .iter()
+        .filter(|g| g.n("week").is_some_and(|w| w >= week))
+        .take(6)
+        .map(|g| {
+            let points = match g.n("projection") {
+                Some(n) => format!("{} projected PPR", fixed(n, 1)),
+                None if g.n("week") == Some(week) => format!("{} baseline PPR", number(view.baseline)),
+                None => "Projection unavailable".into(),
+            };
+            let actual = g.n("actual").map(|n| format!(" / {} actual", fixed(n, 1))).unwrap_or_default();
+            format!(
+                "<article><strong>Week {} {} {}</strong><small>{}</small><small>{points}{actual}</small></article>",
+                g.e("week"),
+                pick(g.s("homeAway") == "away", "@", "vs"),
+                if g.has("opponent") { g.e("opponent") } else { "—".into() },
+                esc(&date(g.at("kickoff"))),
+            )
+        })
+        .collect();
+    format!(r#"<div class="player-schedule-strip" aria-label="Player schedule">{games}</div>"#)
+}
+
+fn overview(card: &Card, view: &View) -> String {
+    let p = &view.player;
+    let height = match p.n("height") {
+        Some(inches) => format!("{} ft {} in", (inches / 12.0).floor(), inches % 12.0),
+        None => or_dash(p.at("height")),
+    };
+    let facts: String = [
+        ("Age", or_dash(p.at("age"))),
+        ("Height", height),
+        ("Weight", if p.has("weight") { format!("{} lb", p.e("weight")) } else { "—".into() }),
+        ("College", or_dash(p.at("college"))),
+        ("Experience", p.n("experience").map_or_else(|| "—".into(), |n| format!("{n} years"))),
+        ("Started", percent(view.metrics.n("startedPercent"))),
+    ]
+    .iter()
+    .map(|(label, value)| format!("<div><dt>{label}</dt><dd>{value}</dd></div>"))
+    .collect();
+    format!(
+        r#"<div class="player-research-grid"><div>{}<dl class="player-profile-facts">{facts}</dl></div><section class="player-history-chart"><h4>Weekly performance</h4>{}</section></div>{}<section><h4>Latest player news</h4>{}</section>"#,
+        matchup(card, view),
+        chart(card, view),
+        schedule(card, view),
+        news(&view.news[..view.news.len().min(2)]),
+    )
+}
+
+/// Rows for the stats tab: the history with this week's game replaced by live numbers.
+fn stat_rows(history: Vec<Value>, view: &View, week: u8) -> Vec<Value> {
+    if !view.stats.yes() {
+        return history;
+    }
+    let week = f64::from(week);
+    let opponent = view.game.at("teams").list().iter().find(|t| t.at("team") != view.player.at("team")).map(|t| t.at("team"));
+    let opponent = first_yes([opponent.unwrap_or(&Value::Null), view.game.at("opponent")]);
+    let mut rows: Vec<Value> = history.into_iter().filter(|r| r.n("week") != Some(week)).collect();
+    rows.push(json!({"week": week as i64, "points": view.actual, "stats": view.stats, "opponent": opponent}));
+    rows.sort_by(|a, b| to_number(a.at("week")).total_cmp(&to_number(b.at("week"))));
+    rows
+}
+
+fn stats(card: &Card, view: &View) -> String {
+    let current_game = card.tab == Tab::Stats;
+    let mut rows = card.history(view);
+    if current_game {
+        rows = stat_rows(rows, view, card.week());
+    }
+    let columns = STAT_GROUPS[card.group].1;
+    let mut head: Vec<String> = ["Week", "Opponent", "PPR"].map(String::from).to_vec();
+    head.extend(columns.iter().map(|(_, label)| label.to_string()));
+    let body: String = rows
+        .iter()
+        .map(|r| {
+            let stat = |key: &str| r.at("stats").get(key).filter(|v| v.num().is_some()).map_or_else(|| "—".into(), |v| esc(&v.text()));
+            let cells: String = columns.iter().map(|(key, _)| format!("<td>{}</td>", stat(key))).collect();
+            format!(
+                "<tr{}><td>{}</td><td>{}</td><td>{}</td>{cells}</tr>",
+                pick(r.n("week") == Some(f64::from(card.week())), r#" class="player-live-row""#, ""),
+                r.e("week"),
+                if r.has("opponent") { r.e("opponent") } else { "—".into() },
+                number(r.n("points")),
+            )
+        })
+        .collect();
+    let seasons: String = (0..3)
+        .map(|back| card.first_season - back)
+        .map(|y| format!(r#"<option value="{y}" {}>{y}</option>"#, pick(y == card.season, "selected", "")))
+        .collect();
+    let groups: String = STAT_GROUPS
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            format!(r#"<button type="button" class="button" data-player-group="{name}" aria-pressed="{}">{name}</button>"#, i == card.group)
+        })
+        .collect();
+    format!(
+        r#"<div class="player-section-toolbar"><h4>{} regular season / {}</h4><label>Season<select data-player-season aria-label="Player season">{seasons}</select></label></div><div class="player-stat-groups">{groups}</div>{}<p class="player-card-status">{}{}</p>"#,
+        card.season,
+        view.player.e("team"),
+        table(&head, &body),
+        card.history_label(),
+        pick(current_game, " / Current game included where available", ""),
+    )
+}
+
+fn projections(card: &Card, view: &View) -> String {
+    let remaining = view.remaining.map_or_else(|| "—".into(), |f| format!("{}%", (f * 100.0).round()));
+    let timing = match view.captured_pregame {
+        Some(true) => "Captured before kickoff",
+        Some(false) => "First captured midgame",
+        None => "Capture timing unavailable",
+    };
+    let rows: String = card
+        .research
+        .data()
+        .map(|pack| pack.at("projections").list())
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let actual = view.history.iter().find(|h| h.at("week") == r.at("week")).and_then(|h| h.n("points"));
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                r.e("week"),
+                if r.has("opponent") { r.e("opponent") } else { "?".into() },
+                number(r.n("points")),
+                number(actual),
+            )
+        })
+        .collect();
+    let by_week = if rows.is_empty() {
+        String::new()
+    } else {
+        table(&["Week", "Opponent", "Provider projection", "Actual PPR"].map(String::from), &rows)
+    };
+    format!(
+        r#"{}<div class="player-profile-facts"><div><dt>Regulation remaining</dt><dd>{remaining}</dd></div><div><dt>Provider update</dt><dd>{}</dd></div><div><dt>Baseline timing</dt><dd>{timing}</dd></div></div><p class="player-card-status">Current points + frozen baseline × regulation time remaining. Out-for-game players and final games use actual points only. Missing inputs stay unavailable.</p>{by_week}"#,
+        matchup(card, view),
+        esc(&date(&view.provider_updated)),
+    )
+}
+
+fn comparison(card: &Card, view: &View) -> String {
+    let chosen = card.compare.other();
+    let id = card.id();
+    let options: String = card
+        .players
+        .iter()
+        .filter(|p| p.s("id") != id)
+        .map(|p| {
+            format!(
+                r#"<option value="{}" {}>{} / {} / {}</option>"#,
+                p.e("id"),
+                pick(p.s("id") == chosen, "selected", ""),
+                p.e("name"),
+                p.e("pos"),
+                p.e("team"),
+            )
+        })
+        .collect();
+    let other = card.players.iter().find(|p| p.s("id") == chosen);
+    let body = match (&card.compare, other) {
+        (Compare::Loading { .. }, _) => {
+            r#"<p role="status"><span class="pb-shimmer-text">Loading comparison…</span></p>"#.into()
         }
-        let Some(list) = d_c.query_selector("#player-comments").ok().flatten() else {
-            return;
-        };
-        match res {
-            Ok(val) => {
-                let rows = val.as_array().cloned().unwrap_or_default();
-                if rows.is_empty() {
-                    list.set_text_content(Some(
-                        "No comments yet. Visible only to members of this league.",
-                    ));
-                } else {
-                    let html: String = rows
-                        .iter()
-                        .map(|r| {
-                            let author = r.get("author").and_then(Value::as_str).unwrap_or("Member");
-                            let created = r.get("created").and_then(Value::as_str).unwrap_or("");
-                            let body = r.get("body").and_then(Value::as_str).unwrap_or("");
-                            format!(
-                                r#"<p><strong>{}</strong> / {}<br>{}</p>"#,
-                                escape_html(author),
-                                escape_html(created),
-                                escape_html(body)
-                            )
-                        })
-                        .collect();
-                    list.set_inner_html(&html);
+        (Compare::Failed { .. }, other) => format!(
+            r#"<p class="player-card-status is-error" role="status">Research for {} is unavailable right now. Choose them again to retry.</p>"#,
+            other.map_or_else(|| "that player".into(), |p| p.e("name")),
+        ),
+        (Compare::Ready { data, .. }, Some(other)) => {
+            let theirs = card.view(other, Some(data));
+            let week = format!("Week {} PPR", card.week());
+            let rows: String = [
+                (week.as_str(), view.actual, theirs.actual),
+                ("Live projection", view.estimate, theirs.estimate),
+                ("Baseline projection", view.baseline, theirs.baseline),
+                ("Season PPR", view.metrics.n("seasonPoints"), theirs.metrics.n("seasonPoints")),
+                ("Average PPR", view.metrics.n("averagePoints"), theirs.metrics.n("averagePoints")),
+            ]
+            .iter()
+            .map(|(label, a, b)| format!("<tr><td>{label}</td><td>{}</td><td>{}</td></tr>", number(*a), number(*b)))
+            .collect();
+            table(&["Metric".into(), view.player.s("name"), theirs.player.s("name")], &rows)
+        }
+        _ => empty("Choose a comparison", "Compare sourced current points and season performance."),
+    };
+    format!(
+        r#"<label class="player-compare-select">Compare with<select id="player-compare"><option value="">Choose a player</option>{options}</select></label><div id="player-comparison">{body}</div>"#
+    )
+}
+
+fn discussion(card: &Card) -> String {
+    match card.source {
+        Source::Sample => empty(
+            "League discussion",
+            "Sign in to a saved league to discuss this player. Your sample watchlist remains available.",
+        ),
+        Source::Saved { .. } => r#"<div id="player-comments" role="status"><span class="pb-shimmer-text">Loading league discussion…</span></div><form id="player-comment-form"><label>Your league comment<textarea name="body" maxlength="1000" required></textarea></label><button class="button" type="submit">Post to league</button></form>"#.into(),
+    }
+}
+
+fn panel(card: &Card, view: &View) -> String {
+    let status = status(&card.research);
+    let sources = || sources(card, view);
+    match card.tab {
+        Tab::Overview => format!("{status}{}{}", overview(card, view), sources()),
+        Tab::News => format!("{status}<h4>Player news</h4>{}{}", news(&view.news), sources()),
+        Tab::GameLog | Tab::Stats => format!("{status}{}{}", stats(card, view), sources()),
+        Tab::Projections => format!("{status}{}{}", projections(card, view), sources()),
+        Tab::Compare => format!("{}{}", comparison(card, view), sources()),
+        Tab::Discussion => discussion(card),
+    }
+}
+
+fn footer(card: &Card) -> String {
+    let id = card.player.e("id");
+    match (&card.source, &card.holder) {
+        (Source::Sample, _) => r#"<button type="button" class="button" data-nav="team">View sample roster</button>"#.into(),
+        (Source::Saved { .. }, Holder::Free) => {
+            format!(r#"<button type="button" class="button primary" data-native-claim="{id}">Add / claim</button>"#)
+        }
+        (Source::Saved { locked, .. }, Holder::Mine { .. }) => format!(
+            r#"<button type="button" class="button" data-native-move="{id}" {}>Move player</button><button type="button" class="button danger" data-native-drop="{id}">Drop player</button>"#,
+            pick(*locked, "disabled", "")
+        ),
+        (Source::Saved { .. }, Holder::Other { id: owner, .. }) => {
+            format!(r#"<button type="button" class="button" data-native-trade="{}">Propose trade</button>"#, esc(owner))
+        }
+    }
+}
+
+fn frame(card: &Card) -> String {
+    let (primary, secondary, ink) = team_palette(&card.player.s("team"));
+    let tabs: String = TABS
+        .iter()
+        .enumerate()
+        .map(|(i, (_, label))| {
+            format!(
+                r#"<button type="button" role="tab" id="player-tab-{i}" aria-controls="player-tab-panel" aria-selected="{}" tabindex="{}" data-player-tab="{label}">{label}</button>"#,
+                i == 0,
+                if i == 0 { 0 } else { -1 },
+            )
+        })
+        .collect();
+    let lock = match card.source {
+        Source::Sample => "Practice lineup changes stay in this browser.",
+        Source::Saved { locked: true, .. } => "Selected week lineup is locked.",
+        Source::Saved { locked: false, .. } => "Selected week lineup is open.",
+    };
+    format!(
+        r#"<header><h2>{}</h2><button type="button" class="icon-button" data-card-close aria-label="Close player card">×</button></header><p class="saved-dialog-error" role="alert"></p><div class="player-card" style="--team-primary:{primary};--team-secondary:{secondary};--team-ink:{ink}"><section class="player-card-hero" id="player-research-hero"></section><div class="player-card-metrics" id="player-research-metrics"></div><details class="player-availability"><summary>League availability</summary><p>{}: {}. {lock}</p></details><div class="player-card-tabs" role="tablist" aria-label="Player information">{tabs}</div><section id="player-tab-panel" role="tabpanel" tabindex="0"></section><footer class="player-card-actions">{}<button type="button" class="button" id="player-watch" disabled>Loading watchlist</button></footer></div>"#,
+        card.player.e("name"),
+        esc(&card.league_name),
+        esc(card.holder.label()),
+        footer(card),
+    )
+}
+
+// --- Drawing --------------------------------------------------------------
+
+fn render(dialog: &Element) {
+    let drawn = with_card(dialog, |card| {
+        let view = card.view(&card.player, card.research.data());
+        let index = TABS.iter().position(|(tab, _)| *tab == card.tab).unwrap_or(0);
+        (hero(card, &view), metrics(card, &view), panel(card, &view), index, card.tab)
+    });
+    let Some((hero, metrics, panel, index, tab)) = drawn else { return };
+    for (selector, html) in [("#player-research-hero", hero), ("#player-research-metrics", metrics)] {
+        if let Some(el) = find(dialog, selector) {
+            el.set_inner_html(&html);
+        }
+    }
+    if let Some(el) = find(dialog, "#player-tab-panel") {
+        attr(&el, "aria-labelledby", &format!("player-tab-{index}"));
+        el.set_inner_html(&panel);
+    }
+    if tab == Tab::Discussion {
+        load_comments(dialog.clone());
+    }
+    // The chart bundle mounts new chart slots on this event.
+    emit("gridiron:platform-mounted");
+}
+
+fn sync_watch(dialog: &Element) {
+    let Some((watch, button)) = with_card(dialog, |card| card.watch).zip(find(dialog, "#player-watch")) else { return };
+    let saved_text = |saved| if saved { "Watching" } else { "Watch player" };
+    let (text, saved) = match watch {
+        Watch::Loading => return,
+        Watch::Idle { saved } => (saved_text(saved), Some(saved)),
+        Watch::Saving { saved } => ("Saving…", Some(saved)),
+        Watch::Unavailable => ("Watchlist unavailable", None),
+    };
+    button.set_text_content(Some(text));
+    set_disabled(&button, !matches!(watch, Watch::Idle { .. }));
+    if let Some(saved) = saved {
+        attr(&button, "aria-pressed", &saved.to_string());
+    }
+}
+
+fn show_error(dialog: &Element, message: &str) {
+    if let Some(el) = find(dialog, ".saved-dialog-error") {
+        el.set_text_content(Some(message));
+    }
+}
+
+// --- Loading --------------------------------------------------------------
+
+fn research_path(id: &str, season: i64, week: u8) -> String {
+    format!("/players/{}/research?season={season}&week={week}", encode(id))
+}
+
+fn load(dialog: Element) {
+    let request = with_card(&dialog, |card| {
+        let seq = card.next_seq();
+        card.refresh = None;
+        card.research = std::mem::replace(&mut card.research, Research::Failed { last: None }).load(seq);
+        (seq, card.id(), card.season, card.week(), card.is_sample())
+    });
+    let Some((seq, id, season, week, sample)) = request else { return };
+    spawn_local(async move {
+        let path = research_path(&id, season, week);
+        let feed = if sample { "/football/public" } else { "/football" };
+        let (pack, feed) = join(async move { api_get(&path).await }, async move { api_get(feed).await }).await;
+        let pack = pack.ok().filter(|p| describes(p, &id, season, week));
+        let settled = with_card(&dialog, |card| {
+            let Some(next) = card.research.settle(seq, pack) else { return false };
+            card.research = next;
+            if let Ok(feed) = feed {
+                if feed.has("games") {
+                    sample::freeze(&feed);
+                    card.feed = Some(feed);
                 }
             }
-            Err(err) => {
-                list.set_text_content(Some(&err.message));
+            let view = card.view(&card.player, card.research.data());
+            if view.game.s("state") == "in" {
+                let dialog = dialog.clone();
+                card.refresh = Timer::once(REFRESH_MS, move || refresh_live(dialog.clone()));
             }
+            true
+        });
+        if settled == Some(true) {
+            render(&dialog);
         }
     });
+}
+
+/// A live game reloads each minute, but never while the visitor compares or writes.
+fn refresh_live(dialog: Element) {
+    let busy = with_card(&dialog, |card| matches!(card.tab, Tab::Compare | Tab::Discussion));
+    if busy == Some(false) && !page_hidden() {
+        // The timer that called this is replaced by `load`, so let it finish first.
+        crate::dom::after(0, move || load(dialog));
+    }
+}
+
+fn load_watch(dialog: Element) {
+    let Some((id, sample)) = with_card(&dialog, |card| (card.id(), card.is_sample())) else { return };
+    let done = move |dialog: &Element, watch: Watch| {
+        with_card(dialog, |card| card.watch = watch);
+        sync_watch(dialog);
+    };
+    if sample {
+        return done(&dialog, Watch::Idle { saved: shell::watched().contains(&id) });
+    }
+    spawn_local(async move {
+        let watch = match api_get("/watchlist").await {
+            Ok(list) => Watch::Idle { saved: list.list().iter().any(|p| p.text() == id) },
+            Err(_) => Watch::Unavailable,
+        };
+        done(&dialog, watch);
+    });
+}
+
+fn toggle_watch(dialog: Element) {
+    let started = with_card(&dialog, |card| {
+        let Watch::Idle { saved } = card.watch else { return None };
+        card.watch = if card.is_sample() { Watch::Idle { saved: !saved } } else { Watch::Saving { saved } };
+        Some((card.id(), saved, card.is_sample()))
+    });
+    let Some(Some((id, saved, sample))) = started else { return };
+    sync_watch(&dialog);
+    if sample {
+        return shell::set_watched(&id, !saved);
+    }
+    spawn_local(async move {
+        let result = api_post("/watchlist", &json!({"player": id, "saved": !saved})).await;
+        with_card(&dialog, |card| card.watch = Watch::Idle { saved: if result.is_ok() { !saved } else { saved } });
+        if let Err(e) = result {
+            show_error(&dialog, &e.message);
+        }
+        sync_watch(&dialog);
+    });
+}
+
+fn compare_with(dialog: Element, other: String) {
+    let request = with_card(&dialog, |card| {
+        if other.is_empty() {
+            card.compare = Compare::None;
+            return None;
+        }
+        let seq = card.next_seq();
+        card.compare = Compare::Loading { seq, other: other.clone() };
+        Some((seq, card.season, card.week()))
+    });
+    render(&dialog);
+    if let Some(select) = find(&dialog, "#player-compare") {
+        focus_quietly(&select);
+    }
+    let Some(Some((seq, season, week))) = request else { return };
+    spawn_local(async move {
+        let pack = api_get(&research_path(&other, season, week)).await.ok().filter(|p| describes(p, &other, season, week));
+        let current = with_card(&dialog, |card| {
+            let current = matches!(card.compare, Compare::Loading { seq: wanted, .. } if wanted == seq);
+            if current {
+                card.compare = match pack {
+                    Some(data) => Compare::Ready { other, data },
+                    None => Compare::Failed { other },
+                };
+            }
+            current && card.tab == Tab::Compare
+        });
+        if current == Some(true) {
+            render(&dialog);
+        }
+    });
+}
+
+fn comments_path(dialog: &Element) -> Option<(String, String)> {
+    with_card(dialog, |card| match &card.source {
+        Source::Saved { league, .. } => Some((format!("/leagues/{}/player-comments", encode(league)), card.id())),
+        Source::Sample => None,
+    })?
+}
+
+fn load_comments(dialog: Element) {
+    let Some(((path, id), list)) = comments_path(&dialog).zip(find(&dialog, "#player-comments")) else { return };
+    spawn_local(async move {
+        match api_get(&format!("{path}?player={}", encode(&id))).await {
+            Ok(rows) if rows.list().is_empty() => {
+                list.set_text_content(Some("No comments yet. Visible only to members of this league."));
+            }
+            Ok(rows) => {
+                let html: String = rows
+                    .list()
+                    .iter()
+                    .map(|r| format!("<p><strong>{}</strong> / {}<br>{}</p>", r.e("author"), esc(&date(r.at("created"))), r.e("body")))
+                    .collect();
+                list.set_inner_html(&html);
+            }
+            Err(e) => list.set_text_content(Some(&e.message)),
+        }
+    });
+}
+
+fn post_comment(dialog: Element, form: HtmlFormElement) {
+    let Some((path, id)) = comments_path(&dialog) else { return };
+    let body = form_values(&form).s("body");
+    let button = submit_button(&form);
+    if let Some(button) = &button {
+        set_disabled(button, true);
+    }
+    spawn_local(async move {
+        match api_post(&path, &json!({"player": id, "body": body})).await {
+            Ok(_) => {
+                form.reset();
+                load_comments(dialog);
+            }
+            Err(e) => show_error(&dialog, &e.message),
+        }
+        if let Some(button) = &button {
+            set_disabled(button, false);
+        }
+    });
+}
+
+// --- Opening and events ---------------------------------------------------
+
+fn sample_card(id: &str, dialog: Element) -> Card {
+    let players: Vec<Value> = sample_live::with_players(|all| {
+        all.iter().map(|p| json!({"id": p.id, "name": p.name, "pos": p.pos, "team": p.team})).collect()
+    });
+    let holder = match shell::owner_of(id) {
+        None => Holder::Free,
+        Some(m) if m.is_user => Holder::Mine { label: m.label },
+        Some(m) => Holder::Other { id: String::new(), label: m.label },
+    };
+    let slot = sample::lineup_slot(id);
+    let playbook = forecast::model(&Value::Null, id, "");
+    new_card(dialog, Source::Sample, id, players, shell::league().name, holder, slot, vec![], playbook, DEFAULT_SEASON, shell::week())
+}
+
+fn saved_card(ctx: &Context, id: &str, dialog: Element) -> Card {
+    let holder = match ctx.owner(id) {
+        None => Holder::Free,
+        Some(m) if m.s("id") == ctx.user_id() => Holder::Mine { label: m.s("label") },
+        Some(m) => Holder::Other { id: m.s("id"), label: m.s("label") },
+    };
+    let slot = ctx.lineup().iter().find(|r| r.s("player") == id).map(|r| r.s("slot"));
+    let position = ctx.player(id).s("pos");
+    new_card(
+        dialog,
+        Source::Saved { league: ctx.league_id(), locked: ctx.locked },
+        id,
+        ctx.players.clone(),
+        ctx.league.s("name"),
+        holder,
+        slot,
+        imported_history(&ctx.season, id),
+        forecast::model(&ctx.model, id, &position),
+        ctx.season.n("year").map_or(DEFAULT_SEASON, |y| y as i64),
+        ctx.week,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn new_card(
+    dialog: Element,
+    source: Source,
+    id: &str,
+    players: Vec<Value>,
+    league_name: String,
+    holder: Holder,
+    slot: Option<String>,
+    imported: Vec<Value>,
+    playbook: forecast::Forecast,
+    season: i64,
+    week: u8,
+) -> Card {
+    let player = players.iter().find(|p| p.s("id") == id).cloned();
+    let player = player.unwrap_or_else(|| json!({"id": id, "name": id, "pos": "", "team": ""}));
+    Card {
+        group: default_group(&player.s("pos")),
+        dialog,
+        source,
+        player,
+        players,
+        league_name,
+        holder,
+        slot,
+        imported,
+        playbook,
+        first_season: season,
+        first_week: week,
+        season,
+        tab: Tab::Overview,
+        feed: None,
+        research: Research::Loading { seq: 0 },
+        compare: Compare::None,
+        watch: Watch::Loading,
+        seq: 0,
+        refresh: None,
+    }
+}
+
+pub fn open_player_card(id: &str) {
+    if let Some(old) = by_id("saved-dialog") {
+        close_dialog(&old);
+        old.remove();
+    }
+    let dialog = create("dialog", "saved-dialog player-card-dialog");
+    dialog.set_id("saved-dialog");
+    let card = if shell::is_sample() {
+        sample_card(id, dialog.clone())
+    } else {
+        let Some(ctx) = fantasy::context() else { return };
+        saved_card(&ctx, id, dialog.clone())
+    };
+    attr(&dialog, "aria-label", &card.player.s("name"));
+    dialog.set_inner_html(&frame(&card));
+    CARD.set(Some(card));
+    if let Some(body) = doc().body() {
+        let _ = body.append_child(&dialog);
+    }
+    show_dialog(&dialog);
+    render(&dialog);
+    emit("gridiron:overlay");
+    load_watch(dialog.clone());
+    load(dialog);
+}
+
+fn choose_tab(dialog: &Element, button: &Element) {
+    let label = data(button, "player-tab");
+    let Some((tab, _)) = TABS.iter().find(|(_, name)| *name == label) else { return };
+    with_card(dialog, |card| card.tab = *tab);
+    for other in find_all(dialog, "[data-player-tab]") {
+        let on = other == *button;
+        attr(&other, "aria-selected", &on.to_string());
+        attr(&other, "tabindex", if on { "0" } else { "-1" });
+    }
+    render(dialog);
+}
+
+fn on_click(dialog: &Element, target: &Element) {
+    let Some(button) = closest(target, "button") else { return };
+    if button.has_attribute("data-card-close") || button.has_attribute("data-nav") {
+        close_dialog(dialog);
+    } else if button.has_attribute("data-player-tab") {
+        choose_tab(dialog, &button);
+    } else if button.has_attribute("data-player-group") {
+        let name = data(&button, "player-group");
+        with_card(dialog, |card| card.group = STAT_GROUPS.iter().position(|(g, _)| *g == name).unwrap_or(card.group));
+        render(dialog);
+        if let Some(again) = find(dialog, &format!(r#"[data-player-group="{name}"]"#)) {
+            focus_quietly(&again);
+        }
+    } else if button.has_attribute("data-player-refresh") {
+        load(dialog.clone());
+        render(dialog);
+    } else if id_of(&button) == "player-watch" {
+        toggle_watch(dialog.clone());
+    }
+}
+
+fn on_change(dialog: &Element, target: &Element) {
+    if id_of(target) == "player-compare" {
+        return compare_with(dialog.clone(), value_of(target));
+    }
+    if !target.has_attribute("data-player-season") {
+        return;
+    }
+    let Ok(season) = value_of(target).parse::<i64>() else { return };
+    with_card(dialog, |card| {
+        card.season = season;
+        card.compare = Compare::None;
+        card.research = Research::Loading { seq: card.seq };
+    });
+    load(dialog.clone());
+    render(dialog);
+    if let Some(select) = find(dialog, "[data-player-season]") {
+        focus_quietly(&select);
+    }
+}
+
+fn on_tab_key(dialog: &Element, key: &str) -> bool {
+    let tabs = find_all(dialog, "[role=tab]");
+    let at = active_element().and_then(|a| tabs.iter().position(|t| *t == a)).unwrap_or(0);
+    let next = match key {
+        "ArrowRight" => (at + 1) % tabs.len(),
+        "ArrowLeft" => (at + tabs.len() - 1) % tabs.len(),
+        "Home" => 0,
+        "End" => tabs.len() - 1,
+        _ => return false,
+    };
+    focus_quietly(&tabs[next]);
+    choose_tab(dialog, &tabs[next]);
+    true
+}
+
+pub fn start() {
+    let card_of = |target: &Element| closest(target, ".player-card-dialog");
+    on_document("click", move |e| {
+        if let Some((target, dialog)) = target_element(&e).and_then(|t| card_of(&t).map(|d| (t, d))) {
+            on_click(&dialog, &target);
+        }
+    });
+    on_document("change", move |e| {
+        if let Some((target, dialog)) = target_element(&e).and_then(|t| card_of(&t).map(|d| (t, d))) {
+            on_change(&dialog, &target);
+        }
+    });
+    on_document("submit", move |e| {
+        let Some(form) = target_element(&e).filter(|t| id_of(t) == "player-comment-form") else { return };
+        e.prevent_default();
+        if let (Some(dialog), Ok(form)) = (card_of(&form), form.dyn_into()) {
+            post_comment(dialog, form);
+        }
+    });
+    on_document("keydown", move |e| {
+        let Some(target) = target_element(&e).filter(|t| closest(t, ".player-card-tabs").is_some()) else { return };
+        if card_of(&target).is_some_and(|dialog| on_tab_key(&dialog, &key_of(&e))) {
+            e.prevent_default();
+        }
+    });
+    // `close` does not bubble, so it is caught on the way down.
+    on_document_capture("close", |e| {
+        let Some(dialog) = target_element(&e).filter(|t| has_class(t, "player-card-dialog")) else { return };
+        crate::dom::after(0, move || {
+            dialog.remove();
+            let ours = CARD.with_borrow(|card| card.as_ref().is_some_and(|c| c.dialog == dialog));
+            if ours {
+                CARD.set(None);
+            }
+            if q(".player-card-dialog[open]").is_none() {
+                dispatch_custom_event("playbook:player-card-closed", &json!({}));
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed() -> Value {
+        json!({
+            "provider": "ESPN schedule/news; Sleeper PPR stats/projections (unofficial endpoints)",
+            "season": 2026, "week": 8, "retrievedAt": "2026-10-25T18:00:00Z",
+            "identities": [{"id": "allen", "position": "QB", "team": "BUF", "sleeperId": "4984"}],
+            "games": [{"id": "g1", "state": "in", "period": 3, "clock": "00:00", "kickoff": "2026-10-25T17:00:00Z",
+                "teams": [{"team": "BUF"}, {"team": "MIA"}]}],
+            "actuals": [{"id": "4984", "season": 2026, "week": 8, "position": "QB", "team": "BUF", "points": 12.0, "updatedAt": "u"}],
+            "projections": [{"id": "4984", "season": 2026, "week": 8, "position": "QB", "team": "BUF", "points": 20.0}]
+        })
+    }
+
+    fn view(pack: Option<&Value>, feed: Option<&Value>, baselines: &Map<String, Value>) -> View {
+        let player = json!({"id": "allen", "name": "Josh Allen", "pos": "QB", "team": "BUF"});
+        research_view(pack, feed, &player, std::slice::from_ref(&player), 2026, 8, baselines)
+    }
+
+    #[test]
+    fn the_live_feed_fills_in_when_research_is_missing() {
+        let v = view(None, Some(&feed()), &Map::new());
+        assert_eq!((v.actual, v.baseline), (Some(12.0), Some(20.0)));
+        assert_eq!((v.remaining, v.estimate), (Some(0.25), Some(17.0)));
+        assert_eq!(v.captured_pregame, None);
+    }
+
+    #[test]
+    fn a_frozen_baseline_wins_over_the_changing_projection() {
+        let mut frozen = Map::new();
+        frozen.insert("2026:8:g1:4984".into(), json!({"value": 24.0, "capturedPregame": true}));
+        let v = view(None, Some(&feed()), &frozen);
+        assert_eq!((v.baseline, v.estimate, v.captured_pregame), (Some(24.0), Some(18.0), Some(true)));
+    }
+
+    #[test]
+    fn research_for_another_player_season_or_week_is_ignored() {
+        for wrong in [
+            json!({"player": {"id": "bijan"}, "current": {"actual": 99.0}}),
+            json!({"player": {"id": "allen"}, "season": 2025, "current": {"actual": 99.0}}),
+            json!({"player": {"id": "allen"}, "week": 9, "current": {"actual": 99.0}}),
+        ] {
+            assert_eq!(view(Some(&wrong), None, &Map::new()).actual, None);
+        }
+        let right = json!({"player": {"id": "allen", "pos": null, "number": 17}, "season": 2026, "week": 8, "current": {"actual": 9.0}});
+        let v = view(Some(&right), None, &Map::new());
+        assert_eq!((v.actual, v.player.s("pos"), v.player.n("number")), (Some(9.0), "QB".into(), Some(17.0)));
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_data_and_late_replies_are_dropped() {
+        let ready = Research::Loading { seq: 1 }.settle(1, Some(json!(1))).unwrap();
+        let refreshing = ready.load(2);
+        assert_eq!(refreshing.data(), Some(&json!(1)));
+        assert_eq!(refreshing.settle(1, Some(json!(9))), None);
+        let failed = refreshing.settle(2, None).unwrap();
+        assert_eq!((failed.data(), status(&failed).contains("Retry")), (Some(&json!(1)), true));
+    }
+
+    #[test]
+    fn league_history_skips_shared_imports_and_sorts_by_week() {
+        let season = json!({"playerScores": {"10": {"a": 3.0}, "2": {"a": 1.0, "b": 4.0}}, "playerStats": {"2": {"a": {"rushYards": 5}}},
+            "imports": [{"week": 2, "league": "l1"}]});
+        let rows = imported_history(&season, "a");
+        assert_eq!(rows.iter().map(|r| r.s("week")).collect::<Vec<_>>(), ["2", "10"]);
+        assert_eq!(rows[0].n("stats.rushYards"), Some(5.0));
+        let shared = json!({"playerScores": {"2": {"a": 1.0}}, "imports": [{"week": 2}]});
+        assert!(imported_history(&shared, "a").is_empty());
+    }
+
+    #[test]
+    fn stats_replace_this_week_with_the_current_game() {
+        let mut v = view(None, Some(&feed()), &Map::new());
+        v.stats = json!({"passYards": 210});
+        let rows = stat_rows(vec![json!({"week": 8, "points": 1.0}), json!({"week": 7, "points": 5.0})], &v, 8);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[1].n("points"), rows[1].s("opponent")), (Some(12.0), "MIA".into()));
+    }
+
+    #[test]
+    fn injury_tones_match_the_reported_status() {
+        for (text, out, tone) in [
+            ("Out", false, "is-out"),
+            ("", true, "is-out"),
+            ("IR", false, "is-ir"),
+            ("Questionable", false, "is-q"),
+            ("Doubtful", false, "is-q"),
+            ("Probable", false, "is-reported"),
+            ("", false, ""),
+        ] {
+            assert_eq!(injury_tone(text, out), tone, "{text}");
+        }
+    }
 }

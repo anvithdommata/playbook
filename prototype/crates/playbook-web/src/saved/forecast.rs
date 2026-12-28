@@ -62,7 +62,8 @@ pub fn reference(player: &Value, players: &[Value], feed: &Value, season: f64, w
     }
 }
 
-fn reference_row<'a>(
+/// The matching Sleeper row, or the reason there is none.
+pub fn reference_row<'a>(
     player: &Value,
     players: &[Value],
     feed: &'a Value,

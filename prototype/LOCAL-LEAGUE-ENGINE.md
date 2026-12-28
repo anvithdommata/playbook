@@ -6,13 +6,13 @@ This is the current implementation handoff after the October 27 competitor audit
 
 Run `npm start` from `prototype/` (restart an existing server to load backend changes). Open Manage leagues or Commish Tools, select an account league and expand League season tools. Account contains verification/recovery and authenticator controls; ADMIN contains the catalog importer. The top-level illustrative My Team, Matchup and Standings pages remain separate sample experiences. Native data is displayed inside the account-league workspace.
 
-No dependencies were added. New tables and the two claim columns are added on API startup without dropping existing records. Saved forecasts, model defaults, raw model data and the sibling model repository were not changed.
+The embedded database updates its schema on startup without dropping existing records; a Postgres server is updated by `npm run migrate`. Saved forecasts, model defaults, raw model data and the sibling model repository were not changed.
 
 ## Drafts
 
 The manager starts a shared snake draft in a new league after at least two participants join. Membership freezes when a draft or season schedule exists. A draft cannot start with existing ownership, pending claims or a scheduled waiver run. Participants make only their own picks. Revision checks reject duplicate/stale picks. Picks and roster ownership commit together.
 
-Each pick has a persisted 10–600 second deadline. Timeout selection uses the participant's private queue, then sorted player IDs; this is a deterministic fallback, not a ranking/recommendation. The Node server checks deadlines once per second. Deadline state survives restart; workers resume when the server runs again. This is one SQLite API instance, not a distributed scheduler. The browser polls draft state every five seconds when not editing its pick form. Refresh league tools to refresh the roster after an automatic pick.
+Each pick has a persisted 10–600 second deadline. Timeout selection uses the participant's private queue, then sorted player IDs; this is a deterministic fallback, not a ranking/recommendation. The server checks deadlines once per second. Deadline state survives restart; workers resume when the server runs again. Locally this is one process with SQLite; several servers share the work through Postgres and Redis ([setup](LOCAL-PLATFORM.md#several-servers)). The browser polls draft state every five seconds when not editing its pick form. Refresh league tools to refresh the roster after an automatic pick.
 
 The manager can pause/resume and undo the last pick while paused. Completed drafts cannot be undone. The catalog must contain enough players for every pick; the original 18-player sample is not enough for a normal 12-team full draft. Import an authorized catalog before using that format. Auction drafts, pick trades and bot strategies are not implemented.
 
@@ -88,21 +88,21 @@ The server now loads ignored `.env.local` on startup, without printing values. `
 - `MFA_ENCRYPTION_KEY` must be a stable, securely provisioned 32-byte key encoded as 64 hex characters. Without it enrollment is unavailable. MFA secrets are encrypted with AES-256-GCM. Enrollment requires the current password and an authenticator confirmation. Login, password changes and disabling MFA require fresh codes when enabled. Enrollment/disable/password changes revoke sessions. ADMIN login and ADMIN APIs require enrollment when `NODE_ENV=production`.
 - TOTP uses six-digit SHA-1 codes and 30-second steps, with a one-step clock tolerance and replay rejection. Verified against the public [RFC 6238 test vectors](https://datatracker.ietf.org/doc/html/rfc6238). Recovery token choices follow the [OWASP recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html). These checks are not a complete security audit.
 
-No real encryption key, provider token, account, email or paid subscription was created/configured. Lost-authenticator recovery/backup codes, hardened delivery operations and independent security review remain required before public launch. Back up the encryption key separately; rotating/loss of it without migration prevents decrypting enrolled authenticators. Accounts, leagues and request counters live in Postgres and can be shared by several app servers.
+No real encryption key, provider token, account, email or paid subscription was created/configured. Lost-authenticator recovery/backup codes, hardened delivery operations and independent security review remain required before public launch. Back up the encryption key separately; rotating/loss of it without migration prevents decrypting enrolled authenticators. With `DATABASE_URL` set, accounts and leagues live in Postgres and can be shared by several app servers.
 
 ## Backups and verification
 
 From `prototype/`:
 
 ```powershell
-node scripts/database-backup.mjs backup data/postgres data/backups/snapshot.tar.gz
-node scripts/database-backup.mjs restore-new data/backups/snapshot.tar.gz data/restored
+cargo run -p playbook-helper -- backup data/playbook-rust.sqlite data/backups/snapshot.sqlite
+cargo run -p playbook-helper -- restore-new data/backups/snapshot.sqlite data/restored.sqlite
 ```
 
-Stop the app first; the command refuses to run while the database is open. Each snapshot is loaded into a throwaway database to check it. Existing files are never overwritten. Restore creates a new folder: point `DATABASE_PATH` at it before restarting. Backups contain private account/league data; keep them in private storage. No real project database backup or restoration was executed during development.
+Stop the app first; the command refuses to run while the database is open. Each snapshot is checked before it is kept. Existing files are never overwritten. Restore creates a new file: point `DATABASE_PATH` at it before restarting. Backups contain private account/league data; keep them in private storage. No real project database backup or restoration was executed during development.
 
-All eight checks passed: `check`, `check:api`, `check:workspace`, `check:engine`, `check:identity`, `check:assistant`, `check:backup`, `check:ui`. Integration fixtures are isolated/in-memory or disposable temporary databases. UI checks execute the real HTML renderers with mocked requests; browser layout, real multi-browser UX, production load and external providers remain unverified. No external mail/AI/data requests were made by these checks. No commit, push, deployment or model job ran.
+Run `npm run check` for the tests (see [Verification](README.md#verification)). They use in-memory or temporary databases and make no mail, AI or data requests. Real multi-browser use, production load and external providers remain unverified.
 
-New implementation: `backend/league-engine.mjs`, `backend/player-catalog.mjs`, `backend/identity.mjs`, `backend/email-delivery.mjs`, `dist/league-engine.js`, `dist/account-security.js`, `scripts/database-backup.mjs`; corresponding integration/render/recovery tests. Existing API/workspace/platform/server/styles/package/docs were updated as needed.
+Implementation: `crates/playbook-core` holds scoring, schedules, waivers, trades and state machines; `crates/playbook-db` the schema and transactions; `crates/playbook-server/src/league_service.rs`, `live_drafts.rs`, `worker.rs`, `security.rs` and `routes/` the engine, drafts, background jobs, identity and API; `crates/playbook-helper` account management and backups; `crates/playbook-web/src/saved/` the pages.
 
 Remaining commercial/service work: actual authorized stats/news/injury/catalog feeds and game times; exact live projections; production email/push delivery and keys; database/service scaling and real security/load/browser validation. Advanced forecast horizons, uncertainty, valuation, training/evaluation and model promotion remain owned by NFL Predictions and require a separate model-session handoff. Full-format parity (IR, kickers/defense, auction/keeper/dynasty/pick trading and the other exclusions above) is not implemented by this local redraft engine.

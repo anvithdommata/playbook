@@ -32,6 +32,8 @@ enum Input {
     Loaded(AuthMeResponse),
     LoadFailed,
     Switch,
+    /// The server changed the role; re-reading the account may still fail.
+    Switched(AuthMeResponse),
     SwitchFailed(String),
 }
 
@@ -43,10 +45,11 @@ impl Account {
             // A known session outlives a failed refresh.
             (Self::Loading, Input::LoadFailed) => Self::Failed,
             (Self::Ready { session, .. }, Input::Switch) => Self::Switching { session: session.clone() },
+            (Self::Switching { .. }, Input::Switched(session)) => Self::Switching { session },
             (Self::Switching { session }, Input::SwitchFailed(error)) => Self::Ready { session: session.clone(), error },
             (Self::Ready { .. } | Self::Switching { .. } | Self::Failed, Input::LoadFailed)
             | (Self::Loading | Self::Switching { .. } | Self::Failed, Input::Switch)
-            | (Self::Loading | Self::Ready { .. } | Self::Failed, Input::SwitchFailed(_)) => return None,
+            | (Self::Loading | Self::Ready { .. } | Self::Failed, Input::Switched(_) | Input::SwitchFailed(_)) => return None,
         })
     }
 
@@ -337,7 +340,8 @@ fn on_auth_change(event: &Event) {
         return load();
     }
     if detail.s("source") == "profile-menu" {
-        // `switch_role` is waiting for the same session.
+        // `switch_role` finishes the switch and draws it.
+        send(Input::Switched(AuthMeResponse::from_value(detail.at("session"))));
         return;
     }
     LOAD.set(LOAD.get() + 1);
@@ -393,5 +397,15 @@ mod tests {
         assert!(switching.next(Input::Switch).is_none());
         let back = switching.next(Input::SwitchFailed("no".into())).unwrap();
         assert!(back == Account::Ready { session: session(), error: "no".into() });
+    }
+
+    #[test]
+    fn a_completed_switch_survives_a_failed_reread() {
+        let switched = AuthMeResponse { email_delivery: true, ..session() };
+        let ready = Account::Ready { session: session(), error: String::new() };
+        assert!(ready.next(Input::Switched(switched.clone())).is_none());
+        let switching = ready.next(Input::Switch).unwrap().next(Input::Switched(switched.clone())).unwrap();
+        let settled = switching.next(Input::SwitchFailed("no".into())).unwrap();
+        assert!(settled == Account::Ready { session: switched, error: "no".into() });
     }
 }

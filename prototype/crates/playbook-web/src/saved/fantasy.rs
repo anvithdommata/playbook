@@ -2,7 +2,7 @@
 //! transactions. This file loads the data and builds HTML; `fantasy_actions` handles input.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use playbook_core::sample::{team_palette, SAMPLE_PLAYERS};
@@ -728,7 +728,7 @@ fn player_rows(ctx: &Context, v: &View) -> String {
         "actual" => or_low(ctx.actual(&p.s("id"))),
         _ => 0.0,
     };
-    let names = Names::new();
+    let names = Names::default();
     let mut shown: Vec<_> = shown.into_iter().map(|p| (score(p), names.key(&p.s("name")), p)).collect();
     shown.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| names.compare(&a.1, &b.1)));
 
@@ -785,7 +785,7 @@ fn player_row(ctx: &Context, p: &Value, user: &str) -> String {
 }
 
 fn recommendations(ctx: &Context) -> String {
-    let names = Names::new();
+    let names = Names::default();
     let mut free: Vec<_> = ctx
         .players
         .iter()
@@ -1129,16 +1129,6 @@ fn trade_offer(ctx: &Context, t: &Value, user: &str) -> String {
         esc(&ctx.names(t.at("take_players"))),
         t.e("status")
     )
-}
-
-/// Player scores by week, for the player card's league history.
-pub fn history(ctx: &Context, id: &str) -> BTreeMap<u8, f64> {
-    let weeks = ctx.season.at("playerScores").as_object();
-    weeks
-        .into_iter()
-        .flatten()
-        .filter_map(|(week, scores)| Some((week.parse().ok()?, scores.get(id)?.num()?)))
-        .collect()
 }
 
 #[cfg(test)]

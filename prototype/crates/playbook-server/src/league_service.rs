@@ -51,6 +51,15 @@ const FORECAST_SCHEMA: &str = "nfl-predictions.weekly-forecast";
 // Structured API Error
 // ============================================================================
 
+/// One checked stat import, ready to store.
+#[derive(Clone)]
+struct StatBatch {
+    provider: String,
+    version: String,
+    as_of: String,
+    rows_json: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiErr {
     pub status: u16,
@@ -631,6 +640,40 @@ impl LeagueService {
         Ok(())
     }
 
+    /// Access rules of an action, in the order they are reported. Actions check their fields
+    /// before they open a transaction, so a bad request asks here first: someone without access
+    /// hears about that, not about their fields.
+    pub async fn check_access(&self, league_id: &str, user_id: &str, action: &str) -> Result<(), ApiErr> {
+        #[derive(Clone, Copy)]
+        enum Rule {
+            Manager,
+            RosterOpen,
+        }
+        use Rule::{Manager, RosterOpen};
+        let rules: &[Rule] = match action {
+            "claims" | "lineup" | "trades" => &[RosterOpen],
+            "roster-format" | "reserve-authorize" | "week-lock" => &[RosterOpen, Manager],
+            "roster-adjust" | "waiver-deadline" => &[Manager, RosterOpen],
+            "report-resolve" => &[Manager],
+            _ => &[],
+        };
+        let meta = self.require_member_db(league_id, user_id).await?;
+        for rule in rules {
+            match rule {
+                Manager => Self::require_manager(&meta, user_id)?,
+                RosterOpen => {
+                    let league = league_id.to_string();
+                    self.run_tx(None, |tx| {
+                        let league = league.clone();
+                        async move { Self::ensure_roster_mutable_tx(&tx, &league).await }
+                    })
+                    .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn ensure_waiver_submissions_open_tx(tx: &DbTx, league_id: &str) -> Result<(), ApiErr> {
         let deadline = tx
             .query_one(
@@ -1130,7 +1173,7 @@ impl LeagueService {
             .to_string();
         let reason_raw = obj.get("reason").and_then(Value::as_str).unwrap_or("");
         let reason = reason_raw.trim().to_string();
-        if reason.len() < 10 || reason_raw.len() > 500 || !self.catalog.has(&player) {
+        if crate::js::length(&reason) < 10 || crate::js::length(reason_raw) > 500 || !self.catalog.has(&player) {
             return Err(ApiErr::bad_request(
                 "Require configured IR, an owned player and a 10-500 character manager authorization reason",
             ));
@@ -1488,7 +1531,6 @@ impl LeagueService {
             let this = self.clone();
             async move {
                 let meta = Self::require_member_tx(&tx, &lid, &uid).await?;
-                Self::require_manager(&meta, &uid)?;
                 let mut d = Self::get_draft_tx(&tx, &lid)
                     .await?
                     .ok_or_else(|| ApiErr::conflict("Draft not started"))?;
@@ -1498,6 +1540,7 @@ impl LeagueService {
                         "Draft changed; refresh before acting",
                     ));
                 }
+                Self::require_manager(&meta, &uid)?;
                 let event = match action.as_str() {
                     "pause" => DraftEvent::Pause,
                     "resume" => DraftEvent::Resume,
@@ -1876,15 +1919,6 @@ impl LeagueService {
                 &[league_id.into()],
             )
             .await?;
-        let rolled_over = self
-            .db
-            .query_one(
-                "SELECT 1 AS ok FROM season_rollovers WHERE previous = ?",
-                &[league_id.into()],
-            )
-            .await?
-            .is_some();
-
         let mut locks: HashMap<i64, i64> = HashMap::new();
         for r in lock_rows {
             locks.insert(r.get_i64("week")?, r.get_i64("locks_at")?);
@@ -1971,7 +2005,8 @@ impl LeagueService {
         let standings = compute_standings(&teams, &schedule);
         let champion = playoff_champion(&standings, &schedule, playoffs);
         let has_final = schedule.iter().any(|g| g.stage == "FINAL");
-        let phase = derive_season_phase(true, playoffs, archived != 0, has_final, rolled_over);
+        // The browser only knows ARCHIVED; the next season is a league of its own.
+        let phase = derive_season_phase(true, playoffs, archived != 0, has_final, false);
 
         let history: Vec<Value> = history_rows
             .into_iter()
@@ -2045,8 +2080,8 @@ impl LeagueService {
         payload: &Value,
     ) -> Result<Value, ApiErr> {
         let obj = expect_object(payload)?;
-        let weeks = parse_int_range(obj.get("weeks"), 1, 16)?;
-        let year = parse_int_range(obj.get("year"), 2020, 2100)?;
+        let weeks = parse_int_range(obj.get("weeks"), 1, 16);
+        let year = parse_int_range(obj.get("year"), 2020, 2100);
         let lock_key = format!("league:{league_id}");
         let lid = league_id.to_string();
         let uid = user_id.to_string();
@@ -2054,6 +2089,7 @@ impl LeagueService {
         self.run_tx(Some(&lock_key), |tx| {
             let lid = lid.clone();
             let uid = uid.clone();
+            let (weeks, year) = (weeks.clone(), year.clone());
             async move {
                 let meta = Self::require_member_tx(&tx, &lid, &uid).await?;
                 Self::require_manager(&meta, &uid)?;
@@ -2073,6 +2109,7 @@ impl LeagueService {
                     ),
                 };
                 phase.transition_with(SeasonEvent::Create, Some("Season already exists"), None)?;
+                let (weeks, year) = (weeks?, year?);
 
                 let teams = Self::members_tx(&tx, &lid).await?;
                 if teams.len() < 2 {
@@ -2119,6 +2156,28 @@ impl LeagueService {
         Ok(json!({ "ok": true }))
     }
 
+    fn read_stat_batch(&self, obj: &Map<String, Value>) -> Result<StatBatch, ApiErr> {
+        let provider = parse_text(obj.get("provider"), 100)?;
+        let version = parse_text(obj.get("version"), 100)?;
+        let as_of = parse_text(obj.get("asOf"), 50)?;
+        if parse_rfc3339_ms(&as_of).is_none_or(|ms| ms > now_ms() + 60_000) {
+            return Err(ApiErr::bad_request("Use a valid past as-of timestamp"));
+        }
+        let rows = expect_object(obj.get("rows").unwrap_or(&Value::Null))?;
+        if rows.is_empty() || rows.len() > self.catalog.size() {
+            return Err(ApiErr::bad_request("Provide supported player stat lines"));
+        }
+        for (player, stats) in rows {
+            if !self.catalog.has(player) {
+                return Err(ApiErr::bad_request("Unsupported player"));
+            }
+            let position = self.catalog.position(player).unwrap_or_default();
+            score_stats_json(stats, &position).map_err(ApiErr::bad_request)?;
+        }
+        let rows_json = Value::Object(rows.clone()).to_string();
+        Ok(StatBatch { provider, version, as_of, rows_json })
+    }
+
     pub async fn stat_import(
         &self,
         league_id: &str,
@@ -2126,31 +2185,9 @@ impl LeagueService {
         payload: &Value,
     ) -> Result<Value, ApiErr> {
         let obj = expect_object(payload)?;
-        let provider = parse_text(obj.get("provider"), 100)?;
-        let version = parse_text(obj.get("version"), 100)?;
-        let as_of = parse_text(obj.get("asOf"), 50)?;
-        let as_of_ms = parse_rfc3339_ms(&as_of)
-            .ok_or_else(|| ApiErr::bad_request("Use a valid past as-of timestamp"))?;
-        if as_of_ms > now_ms() + 60_000 {
-            return Err(ApiErr::bad_request("Use a valid past as-of timestamp"));
-        }
-        let rows_obj = obj
-            .get("rows")
-            .and_then(Value::as_object)
-            .ok_or_else(|| ApiErr::bad_request("Provide supported player stat lines"))?;
-        if rows_obj.is_empty() || rows_obj.len() > self.catalog.size() {
-            return Err(ApiErr::bad_request("Provide supported player stat lines"));
-        }
-        for (player, stats) in rows_obj {
-            if !self.catalog.has(player) {
-                return Err(ApiErr::bad_request("Unsupported player"));
-            }
-            let pos = self.catalog.position(player).unwrap_or_default();
-            score_stats_json(stats, &pos).map_err(ApiErr::bad_request)?;
-        }
-
+        // Pure checks, reported only once the league, role, season and week were checked.
+        let batch = self.read_stat_batch(obj);
         let week_raw = obj.get("week").cloned();
-        let rows_json = serde_json::to_string(rows_obj).unwrap();
         let lock_key = format!("league:{league_id}");
         let lid = league_id.to_string();
         let uid = user_id.to_string();
@@ -2158,10 +2195,7 @@ impl LeagueService {
         self.run_tx(Some(&lock_key), |tx| {
             let lid = lid.clone();
             let uid = uid.clone();
-            let provider = provider.clone();
-            let version = version.clone();
-            let as_of = as_of.clone();
-            let rows_json = rows_json.clone();
+            let batch = batch.clone();
             let week_raw = week_raw.clone();
             async move {
                 let meta = Self::require_member_tx(&tx, &lid, &uid).await?;
@@ -2217,6 +2251,7 @@ impl LeagueService {
                 {
                     return Err(ApiErr::conflict("No matchups scheduled for this week"));
                 }
+                let StatBatch { provider, version, as_of, rows_json } = batch?;
                 if tx
                     .query_one(
                         "SELECT 1 FROM stat_imports WHERE league = ? AND week = ? AND provider = ? AND version = ?",
@@ -2912,10 +2947,8 @@ impl LeagueService {
             .filter(|s| !s.is_empty() && s.len() <= 80)
             .ok_or_else(|| ApiErr::bad_request("Invalid record ID"))?
             .to_string();
-        let bid = obj
-            .get("bid")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| ApiErr::bad_request("Bid must be within your remaining budget"))?;
+        let bid = parse_int_range(obj.get("bid"), 0, i64::MAX)
+            .map_err(|_| ApiErr::bad_request("Bid must be within your remaining budget"))?;
         let drop_override = obj.get("drop_player").cloned();
         let priority_override = obj.get("priority").cloned();
 
@@ -3534,6 +3567,15 @@ impl LeagueService {
             }
         }
 
+        // Old automatic picks did not record their owner; the draft still knows it.
+        let picks = if audit_mov_rows.iter().any(|r| r.get_opt_str("actor") == Some("league-worker")) {
+            let row = self.db.query_one("SELECT state FROM drafts WHERE league = ?", &[league_id.into()]).await?;
+            row.and_then(|r| serde_json::from_str::<Value>(r.get_opt_str("state")?).ok())
+                .and_then(|state| state["picks"].as_array().cloned())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut movements: Vec<(i64, Value)> = Vec::new();
         for r in audit_mov_rows {
             let id = r.get_opt_i64("id").unwrap_or(0);
@@ -3544,18 +3586,19 @@ impl LeagueService {
                 .get_opt_str("detail")
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_else(|| json!({}));
-            let detail_owner = detail
-                .get("owner")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty() && *s != "league-worker");
-            let player = detail.get("player").and_then(Value::as_str);
+            let player = detail.get("player").and_then(Value::as_str).filter(|p| !p.is_empty());
+            let by_worker = actor == "league-worker";
+            let owner = match action {
+                "draft.pick" if by_worker => {
+                    person(&detail["owner"]).or_else(|| automatic_pick_owner(&picks, player?))
+                }
+                "draft.pick" | "roster.correction" => person(&detail["owner"]).or(Some(actor)),
+                _ => Some(actor),
+            };
             let mut m = Map::new();
             m.insert("id".into(), Value::String(format!("audit-{id}")));
             m.insert("type".into(), Value::String(action.to_string()));
-            m.insert(
-                "owner".into(),
-                Value::String(detail_owner.unwrap_or(actor).to_string()),
-            );
+            m.insert("owner".into(), json!(owner));
             m.insert(
                 "player".into(),
                 player
@@ -3564,11 +3607,10 @@ impl LeagueService {
             );
             m.insert("created".into(), Value::Number(created.into()));
             if action == "draft.pick" {
-                let automatic = detail
-                    .get("automatic")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(actor == "league-worker");
-                m.insert("automatic".into(), Value::Bool(automatic));
+                m.insert("automatic".into(), Value::Bool(by_worker || crate::js::truthy(&detail["automatic"])));
+                if owner.is_none() {
+                    m.insert("ownerLabel".into(), "Automatic pick".into());
+                }
             }
             if action == "trade.accept" {
                 if let Some(tid) = detail.get("id").and_then(Value::as_str) {
@@ -5024,7 +5066,7 @@ impl LeagueService {
             .await?
             .ok_or_else(|| ApiErr::not_found("Stats not found"))?;
         let sid = row.get_str("id")?.to_string();
-        let batches = self.load_stat_batches(&[sid.clone()]).await?;
+        let batches = self.load_stat_batches(std::slice::from_ref(&sid)).await?;
         let entry = batches
             .get(&sid)
             .filter(|b| b.shared)
@@ -5125,7 +5167,8 @@ impl LeagueService {
         Ok(())
     }
 
-    async fn import_forecast_dir(&self, dir: &Path) -> Result<(), ApiErr> {
+    /// Saves the newest forecast in the model project's output folder and says what happened.
+    pub async fn import_forecast_dir(&self, dir: &Path) -> Result<Value, ApiErr> {
         let pointer_raw = tokio::fs::read_to_string(dir.join("latest.json"))
             .await
             .map_err(|e| ApiErr::bad_request(format!("latest.json unreadable: {e}")))?;
@@ -5144,7 +5187,7 @@ impl LeagueService {
             .await?
             .is_some()
         {
-            return Ok(());
+            return Ok(json!({ "status": "UNCHANGED", "id": sha_expected }));
         }
         let rel = pointer
             .get("forecast")
@@ -5350,7 +5393,8 @@ impl LeagueService {
             None,
         )
         .await?;
-        Ok(())
+        Ok(json!({ "status": "IMPORTED", "id": sha_expected, "season": season, "week": week,
+            "matched": matched_cnt, "forecast": forecast_cnt }))
     }
 
     async fn sync_current_nfl_weeks(&self) -> Result<(), ApiErr> {
@@ -5373,12 +5417,14 @@ impl LeagueService {
         Ok(())
     }
 
-    async fn sync_nfl_week(
+    /// Saves a week's lock time and, once every game is over, its stats. Says what happened.
+    pub async fn sync_nfl_week(
         &self,
         season: i64,
         week: i64,
         schedule_opt: Option<Value>,
-    ) -> Result<(), ApiErr> {
+    ) -> Result<Value, ApiErr> {
+        let skipped = |status: &str| Ok(json!({ "season": season, "week": week, "status": status }));
         if !(2000..=2100).contains(&season) || !(1..=18).contains(&week) {
             return Err(ApiErr::bad_request(
                 "A regular-season year and week are required",
@@ -5412,7 +5458,7 @@ impl LeagueService {
             })
             .collect();
         let Some(&min_kickoff) = kickoffs.iter().min() else {
-            return Ok(());
+            return skipped("NO_SCHEDULE");
         };
         let now = now_ms();
         self.db
@@ -5428,7 +5474,7 @@ impl LeagueService {
                 || e.pointer("/status/type/name").and_then(Value::as_str) == Some("STATUS_CANCELED")
         });
         if !all_finished {
-            return Ok(());
+            return skipped("NOT_FINISHED");
         }
 
         let identities: Vec<CatalogPlayer> = self
@@ -5438,7 +5484,7 @@ impl LeagueService {
             .filter(|c| c.sleeper.is_some())
             .collect();
         if identities.is_empty() {
-            return Ok(());
+            return skipped("NO_PLAYER_IDENTITIES");
         }
         let stats_url =
             format!("https://api.sleeper.app/stats/nfl/{season}/{week}?season_type=regular");
@@ -5518,7 +5564,7 @@ impl LeagueService {
         let version_cl = version.to_string();
         let p_count = players_map.len();
 
-        self.run_tx(Some("nfl-stats"), |tx| {
+        let added = self.run_tx(Some("nfl-stats"), |tx| {
             let import_id_cl = import_id_cl.clone();
             let version_cl = version_cl.clone();
             let as_of = as_of.clone();
@@ -5554,10 +5600,13 @@ impl LeagueService {
                     )
                     .await?;
                 }
-                Ok(())
+                Ok(added > 0)
             }
         })
-        .await
+        .await?;
+        let status = if added { "IMPORTED" } else { "UNCHANGED" };
+        Ok(json!({ "season": season, "week": week, "status": status, "id": import_id,
+            "players": p_count, "checked": checked, "differ": differ }))
     }
 
     async fn fetch_json(&self, url: &str) -> Result<Value, ApiErr> {
@@ -5781,12 +5830,30 @@ fn is_valid_player_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn parse_format_config(raw: Option<&str>) -> LeagueFormatConfig {
+/// A user ID, which the worker's name is not.
+fn person(owner: &Value) -> Option<&str> {
+    owner.as_str().filter(|id| !id.trim().is_empty() && *id != "league-worker")
+}
+
+/// Who an automatic pick was for, when the saved draft leaves no doubt.
+fn automatic_pick_owner<'a>(picks: &'a [Value], player: &str) -> Option<&'a str> {
+    let owners = |automatic: Option<bool>| -> Vec<&'a str> {
+        let made = picks.iter().filter(|p| p["player"] == player && p["automatic"].as_bool() == automatic);
+        made.filter_map(|p| person(&p["owner"])).collect()
+    };
+    let marked = owners(Some(true));
+    match (if marked.is_empty() { owners(None) } else { marked })[..] {
+        [owner] => Some(owner),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_format_config(raw: Option<&str>) -> LeagueFormatConfig {
     raw.and_then(|s| serde_json::from_str::<LeagueFormatConfig>(s).ok())
         .unwrap_or_default()
 }
 
-fn format_payload(cfg: &LeagueFormatConfig) -> Value {
+pub(crate) fn format_payload(cfg: &LeagueFormatConfig) -> Value {
     let all_slots = roster_slots(cfg);
     let mut starting_map = Map::new();
     let mut reserve_map = Map::new();

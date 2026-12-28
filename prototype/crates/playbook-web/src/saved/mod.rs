@@ -15,7 +15,7 @@ mod football;
 pub mod forecast;
 mod lab_draft;
 mod matchup;
-mod names;
+pub mod names;
 mod onboarding;
 mod platform;
 mod workspace;
@@ -63,7 +63,7 @@ pub fn start(state: &SharedState) {
     let s = state.clone();
     on_document("click", move |e| {
         let Some(target) = target_element(&e) else { return };
-        fantasy_actions::on_click(&s, &target);
+        fantasy_actions::on_click(&target);
         engine::on_click(&target);
         workspace::on_click(&target);
         platform::on_click(&s, &target);
