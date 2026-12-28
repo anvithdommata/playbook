@@ -6,7 +6,10 @@ A mobile-first fantasy football website with its own league engine, an AI assist
 *and* make roster moves (only after you confirm), and live NFL data — built as a full-stack system
 with a Node API, Postgres, and a vanilla-JS front end.
 
-![Playbook landing page](docs/screenshots/landing.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/landing-dark.png">
+  <img src="docs/screenshots/landing-light.png" alt="Playbook landing page with mobile My Team preview">
+</picture>
 
 > Companion project: **NFL Predictions** (private) — the machine-learning side that produces the
 > projections this site displays. The two are kept separate on purpose: the website consumes model
@@ -24,12 +27,15 @@ with a Node API, Postgres, and a vanilla-JS front end.
 | **Live data** | ESPN scoreboard and news, Sleeper projections/stats/trending, with a shared cache that serves the last good data (clearly marked stale) when a provider fails. Missing values are shown as missing — never as zero. |
 | **Front end** | Mobile-first UI with a bottom tab bar, bottom-sheet player cards (drag to dismiss), a Duolingo-style league setup, Airbnb-style player search and filters, Bklit charts, light/dark themes, reduced-motion support. |
 
-<p>
-  <img src="docs/screenshots/assistant-radar.png" width="260" alt="Assistant radar chart comparing two players">
-  <img src="docs/screenshots/assistant-chart.png" width="260" alt="Assistant comparing two players with a chart">
-  <img src="docs/screenshots/assistant-confirm.png" width="260" alt="Assistant confirm-this-change card">
-  <img src="docs/screenshots/my-team-mobile.png" width="260" alt="My Team on a phone">
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/players-dark.png">
+  <img src="docs/screenshots/players-light.png" alt="Players research workspace comparing Playbook model projections against Sleeper">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/assistant-dark.png">
+  <img src="docs/screenshots/assistant-light.png" alt="Matchup view with the Playbook AI Assistant showing a projection bar chart and a confirm-this-change lineup card">
+</picture>
 
 ## Architecture
 
