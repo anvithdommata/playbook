@@ -1,7 +1,7 @@
 node_modules/
 .sites-runtime/
 *.log
-data/
+/data/
 .env*
 !.env.example
 target/

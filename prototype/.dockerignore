@@ -1,9 +1,6 @@
 **
-!package*.json
-!server.mjs
-!backend/**
+!Cargo.toml
+!Cargo.lock
+!crates/**
 !dist/**
-!scripts/migrate.mjs
-!scripts/import-sqlite.mjs
-!scripts/sync-nfl-data.mjs
 **/.env*
