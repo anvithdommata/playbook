@@ -23,7 +23,7 @@ x-app: &app
     migrate: {condition: service_completed_successfully}
     redis: {condition: service_started}
   healthcheck:
-    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/ready').then(r=>process.exit(+!r.ok))"]
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4173/api/ready >/dev/null || exit 1"]
     interval: 5s
     timeout: 3s
     retries: 12
@@ -80,7 +80,7 @@ services:
     stop_grace_period: 30s
   migrate:
     <<: *image
-    command: ["node", "scripts/migrate.mjs"]
+    command: ["playbook-helper", "migrate"]
     environment: *env
     healthcheck: {disable: true}
     depends_on:

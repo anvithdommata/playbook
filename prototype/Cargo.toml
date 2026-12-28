@@ -1,0 +1,112 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/playbook-core",
+  "crates/playbook-db",
+  "crates/playbook-server",
+  "crates/playbook-helper",
+  "crates/playbook-web",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "UNLICENSED"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
+regex = "1.11"
+sha1 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+data-encoding = "2.6"
+rand = "0.8"
+subtle = "2.6"
+scrypt = { version = "0.11", default-features = false, features = ["simple", "std"] }
+aes-gcm = "0.10"
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+tokio = { version = "1.43", features = ["full"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "macros", "json", "chrono"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+redis = { version = "0.27", features = ["tokio-comp", "aio"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+futures-util = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+clap = { version = "4.5", features = ["derive"] }
+wasm-bindgen = "=0.2.100"
+wasm-bindgen-futures = "0.4.50"
+js-sys = "0.3.77"
+web-sys = { version = "0.3.77", features = [
+  "AbortController",
+  "AbortSignal",
+  "CanvasRenderingContext2d",
+  "CloseEvent",
+  "CssStyleDeclaration",
+  "CustomEvent",
+  "CustomEventInit",
+  "Document",
+  "DomRect",
+  "DomStringMap",
+  "DomTokenList",
+  "Element",
+  "ErrorEvent",
+  "Event",
+  "EventInit",
+  "EventTarget",
+  "FocusOptions",
+  "FormData",
+  "Headers",
+  "History",
+  "HtmlButtonElement",
+  "HtmlCanvasElement",
+  "HtmlDialogElement",
+  "HtmlDetailsElement",
+  "HtmlElement",
+  "HtmlFormElement",
+  "HtmlInputElement",
+  "HtmlSelectElement",
+  "HtmlTextAreaElement",
+  "IntersectionObserver",
+  "IntersectionObserverEntry",
+  "IntersectionObserverInit",
+  "KeyboardEvent",
+  "Location",
+  "MediaQueryList",
+  "MessageEvent",
+  "MouseEvent",
+  "Node",
+  "NodeList",
+  "Performance",
+  "PointerEvent",
+  "Request",
+  "RequestCredentials",
+  "RequestInit",
+  "RequestMode",
+  "ResizeObserver",
+  "ResizeObserverEntry",
+  "Response",
+  "ScrollBehavior",
+  "ScrollToOptions",
+  "Storage",
+  "Url",
+  "UrlSearchParams",
+  "VisibilityState",
+  "WebSocket",
+  "Window",
+  "console",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

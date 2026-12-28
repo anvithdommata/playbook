@@ -11,4 +11,6 @@ function loadChartsWhenNeeded() {
 }
 document.addEventListener('gridiron:render', loadChartsWhenNeeded);
 document.addEventListener('gridiron:platform-mounted', loadChartsWhenNeeded);
+document.addEventListener('playbook:after-render', loadChartsWhenNeeded);
+document.addEventListener('gridiron:overlay', loadChartsWhenNeeded);
 loadChartsWhenNeeded();

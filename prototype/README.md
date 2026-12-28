@@ -9,7 +9,14 @@ Desktop-first fantasy football platform in local development. Users choose the o
 
 ## Run
 
-Requires Node 22.13+. From this directory run `npm ci` once, then `npm start`, then open http://127.0.0.1:4173. The compiled frontend is checked in. To rebuild Bklit/Motion, use `npm run build`.
+Requires Rust (`cargo` + `wasm32-unknown-unknown` target + `wasm-bindgen-cli` for frontend rebuilds) and Node 22+ only for rebuilding the TS motion/Bklit chart static bundle. From this directory run `cargo run -p playbook-server`, then open http://127.0.0.1:4173. The compiled WASM and TS motion/chart bundles are checked in under `dist/`. To rebuild the frontend (`playbook-web` WASM + `motion.js` + lazy Bklit `charts.js`), run `npm run build`.
+
+Workspace crates:
+- `crates/playbook-core`: shared pure-Rust domain logic, scoring, league rules, explicit enum state machines, sample fixtures, and assistant routing/calculators (compiles to both native and `wasm32-unknown-unknown`).
+- `crates/playbook-db`: dual SQLite (zero-install local/tests) and PostgreSQL (`DATABASE_URL`) storage engine, migrations, keyed transaction locking, and catalog index.
+- `crates/playbook-server`: Axum HTTP/WebSocket server, auth/MFA, league engine/workspace, live drafts WS, assistant CLI/helper relay, cached feeds, background worker, and Prometheus metrics.
+- `crates/playbook-helper`: native CLI for helper pairing/relay (`helper`), local verification/admin promotion (`verify-local`, `promote-admin`), schema migrations (`migrate`), and database backup/restore.
+- `crates/playbook-web`: Rust/WASM client SPA (`dist/playbook_web_bg.wasm`), paired with the compiled TS motion and lazy Bklit chart static bundles (`src/motion.ts`, `src/workspace-motion.ts`, `src/charts.tsx` -> `dist/motion.js`, `dist/charts.js`).
 
 ## Working local slice
 
@@ -29,17 +36,9 @@ Read [LOCAL-LEAGUE-ENGINE.md](LOCAL-LEAGUE-ENGINE.md) for native engine workflow
 
 ## Verification
 
-- `npm run check`: frontend/data validation.
-- `npm run check:workspace`: native roster/lineup, trade, messaging, claim and watchlist authorization checks.
-- `npm run check:api`: isolated auth, permissions, FAAB concurrency and data isolation checks.
-- `npm run check:engine`: drafts, schedules/scoring/playoffs/archives, waivers, catalog and moderation.
-- `npm run check:identity`: verification/recovery, session revocation and MFA test vectors/replay.
-- `npm run check:backup`: isolated snapshot/restore and overwrite refusal.
-- `npm run check:postgres`: two app servers racing on one real Postgres (needs `TEST_DATABASE_URL`).
-- `npm run check:ui`: real renderer branches/escaping without a browser.
-- `node scripts/simulate-users.mjs 12`: disposable concurrent participant journeys in an in-memory database on port 4318. Not a production capacity benchmark.
-- `npm run check:redis`, `check:shared`, `check:jobs`: Redis outages, shared limits, live drafts and the job queue (real services with `TEST_REDIS_URL` and `TEST_DATABASE_URL`).
-- `npm run check:crash -- 200`: kills workers, Redis and Postgres connections in the middle of waiver night and compares every award with an undisturbed run. Needs Docker.
+- `cargo test -p playbook-core -p playbook-db -p playbook-server -p playbook-helper`: runs all domain, explicit state-machine, parity, database contract, league/worker, offline NFL, assistant, and CLI admin/helper tests.
+- `cargo check -p playbook-web --target wasm32-unknown-unknown`: typechecks the WebAssembly frontend.
+- `npm run build`: rebuilds the TS motion/Bklit chart bundles (`dist/motion.js`, `dist/charts.js`) and release Rust/WASM frontend (`dist/playbook_web_bg.wasm`).
 - `load/`: load tests and their results.
 - `node infra/k8s/smoke.mjs`: rolling restart, replaced pod and autoscaler checks on Docker Desktop's Kubernetes.
 

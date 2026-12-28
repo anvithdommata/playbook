@@ -1,0 +1,66 @@
+<div class="overlay" data-close-drawer>
+</div>
+<section class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+<div class="drawer-header">
+<div>
+<h2 id="drawer-title">? Playbook Assistant</h2>
+<small>Analyst and secretary</small>
+</div>
+<button class="icon-button" data-close-drawer aria-label="Close panel">✕</button>
+</div>
+<div class="drawer-body">
+<h3 class="assistant-greeting">Fantasy Assistant</h3>
+<div class="assistant-intro">
+<strong>Your fantasy analyst and secretary</strong>
+<br>Ask in your own words, typos welcome. I compare players, review your lineup, research waivers and trades, and can prepare lineup moves, waiver claims with FAAB bids and trade offers. Nothing changes until you tap Confirm. Pick a saved league below so I can see your roster. Forecasts are dated saved snapshots. <span id="assistant-intro-setup">Use Claude Code, Codex, or Antigravity on your computer, or manage your AI setup in Account.</span>
+<div class="assistant-intro-foot">
+<span id="assistant-status">Checking connection…</span>
+<a href="#account" data-nav="account">Manage account / sign in ↗</a>
+</div>
+</div>
+<div id="assistant-switcher">
+</div>
+<div class="assistant-context">
+<label>Fantasy task<select id="assistant-task">
+<option value="auto">Auto-detect fantasy task</option>
+<option value="compare">Player comparison</option>
+<option value="trade_calculator">Trade calculator</option>
+<option value="trade_ideas">Trade ideas</option>
+<option value="waivers">Waivers / FAAB</option>
+<option value="roster">Improve my lineup</option>
+<option value="predraft">Draft preparation</option>
+<option value="trending">Trending players</option>
+<option value="help">Playbook help</option>
+</select>
+</label>
+<label>Projection source<select id="assistant-source">
+<option value="playbook">Playbook model</option>
+<option value="sleeper">Sleeper approximation</option>
+</select>
+</label>
+<label>League context<select id="assistant-league">
+<option value="">No connected league</option>{league_option}</select>
+</label>
+<label>Week<input id="assistant-week" type="number" min="1" max="18" value="{week}">
+</label>
+</div>
+<div class="assistant-trade-fields" id="assistant-trade-fields" hidden>
+<label>Give · exact names, separated by commas<input id="assistant-trade-give" maxlength="250" placeholder="Justin Jefferson">
+</label>
+<label>Receive · exact names, separated by commas<input id="assistant-trade-receive" maxlength="250" placeholder="Garrett Wilson">
+</label>
+<small>Saved weekly point comparison, not season-long trade value.</small>
+</div>
+<div class="suggestions">{suggestions}</div>
+<div id="messages" aria-live="polite">
+</div>
+</div>
+<div class="assistant-input">
+<form id="assistant-form">
+<label class="sr-only" for="assistant-question">Ask about players or your roster</label>
+<input id="assistant-question" placeholder="Ask anything fantasy, e.g. shud i start bijan or gibbs" maxlength="500" autocomplete="off">
+<button class="button primary" aria-label="Send question">↑</button>
+</form>
+<small id="assistant-limits">Fantasy football only</small>
+</div>
+</section>

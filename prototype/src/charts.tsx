@@ -410,4 +410,6 @@ function mountCharts() {
 }
 document.addEventListener('gridiron:render', mountCharts);
 document.addEventListener('gridiron:platform-mounted', mountCharts);
+document.addEventListener('playbook:after-render', mountCharts);
+document.addEventListener('gridiron:overlay', mountCharts);
 mountCharts();
