@@ -154,6 +154,9 @@ it('the signal reveal settles at once with motion off and replays on request', a
   await setMotion(page, 'on');
   await same(false);
   await same(true); // The reveal ends on the settled picture by itself.
+  await page.evaluate(async () => { // Replay must work after the last frame, not only just before it.
+    for (let last; last !== window.image();) { last = window.image(); await new Promise(done => setTimeout(done, 400)); }
+  });
   await page.evaluate(() => { const b = document.createElement('button'); b.dataset.replayIntro = ''; document.body.append(b); b.click(); });
   await same(false);
 });
