@@ -57,7 +57,8 @@ function startSignal(canvas: HTMLCanvasElement): () => void {
     if (motionOff() || !visible || document.hidden) { settle(); return; }
     stop();
     state.phase = 0;
-    reveal = { kind: 'revealing', control: animate(state, { phase: 1 }, { duration: 4.5, ease: 'easeOut', onUpdate: frame, onComplete: () => { reveal = { kind: 'settled' }; } }), lastFrame: 0 };
+    // Name the start: Motion remembers a finished phase, so a bare target would replay from 1 to 1.
+    reveal = { kind: 'revealing', control: animate(state, { phase: [0, 1] }, { duration: 4.5, ease: 'easeOut', onUpdate: frame, onComplete: () => { reveal = { kind: 'settled' }; } }), lastFrame: 0 };
   }
   function resize() { const r = canvas.getBoundingClientRect(); width = r.width; height = r.height; const dpr = Math.min(devicePixelRatio, 2); canvas.width = width * dpr; canvas.height = height * dpr; ctx!.setTransform(dpr, 0, 0, dpr, 0, 0); draw(); }
   function theme() { ink = document.documentElement.dataset.theme === 'light' ? '30,30,30' : '235,235,235'; draw(); }
