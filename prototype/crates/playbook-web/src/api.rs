@@ -316,6 +316,12 @@ pub fn by_id(id: &str) -> Option<Element> {
     document()?.get_element_by_id(id)
 }
 
+/// An element's id. `el.id()` must not be used: for a form with a field named "id" the browser
+/// returns that field instead of text, and reading it as text corrupts the WASM memory.
+pub fn id_of(el: &Element) -> String {
+    el.get_attribute("id").unwrap_or_default()
+}
+
 pub fn dispatch_custom_event(name: &str, detail: &Value) {
     let Some(doc) = document() else {
         return;

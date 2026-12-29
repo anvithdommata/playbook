@@ -7,7 +7,10 @@
     "start": "cargo run -p playbook-server",
     "build": "node scripts/build-web.mjs",
     "build:charts": "node scripts/build-charts.mjs",
-    "check": "cargo test -p playbook-core -p playbook-db -p playbook-server -p playbook-helper && cargo check -p playbook-web --target wasm32-unknown-unknown",
+    "check": "cargo test -p playbook-core -p playbook-db -p playbook-server -p playbook-helper -p playbook-web && npm run lint && npm run test:scripts && npm run test:browser",
+    "lint": "cargo clippy -p playbook-core -p playbook-db -p playbook-server -p playbook-helper --all-targets -- -D warnings && cargo clippy -p playbook-web --target wasm32-unknown-unknown -- -D warnings",
+    "test:scripts": "node --test tests/yahoo.test.mjs",
+    "test:browser": "node --test \"tests/*.browser.test.mjs\" \"tests/browser/*.test.mjs\"",
     "migrate": "cargo run -p playbook-helper -- migrate"
   },
   "dependencies": {

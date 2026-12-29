@@ -184,7 +184,7 @@ struct FeedIndex<'a> {
     projections: HashMap<String, Vec<&'a Value>>,
 }
 
-fn by_player<'a>(rows: &'a Value) -> HashMap<String, Vec<&'a Value>> {
+fn by_player(rows: &Value) -> HashMap<String, Vec<&Value>> {
     let mut map: HashMap<String, Vec<&Value>> = HashMap::new();
     for row in rows.list() {
         map.entry(row.s("id")).or_default().push(row);

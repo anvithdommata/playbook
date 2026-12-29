@@ -4,13 +4,27 @@ use std::cmp::Ordering;
 
 use wasm_bindgen::JsValue;
 
+/// Orders text the way `localeCompare` does.
 pub struct Names {
     compare: js_sys::Function,
 }
 
+impl Default for Names {
+    fn default() -> Self {
+        Self::with(&js_sys::Object::new())
+    }
+}
+
 impl Names {
-    pub fn new() -> Self {
-        let collator = js_sys::Intl::Collator::new(&js_sys::Array::new(), &js_sys::Object::new());
+    /// Orders digits by value, so "Week 9" comes before "Week 10".
+    pub fn numeric() -> Self {
+        let options = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&options, &"numeric".into(), &JsValue::TRUE);
+        Self::with(&options)
+    }
+
+    fn with(options: &js_sys::Object) -> Self {
+        let collator = js_sys::Intl::Collator::new(&js_sys::Array::new(), options);
         Self { compare: collator.compare() }
     }
 

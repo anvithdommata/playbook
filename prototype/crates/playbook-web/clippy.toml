@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "web_sys::Element::id", reason = "a form field named \"id\" hides it; use api::id_of" },
+]

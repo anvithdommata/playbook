@@ -14,7 +14,7 @@ use web_sys::{Element, HtmlFormElement};
 
 use crate::api::{api_get_within, now_ms};
 use crate::dom::{
-    self, active_element, by_id, closest, contains, css_escape, data, dialog_open, find, focus, focus_quietly,
+    self, active_element, attr, by_id, closest, contains, css_escape, data, dialog_open, find, focus, focus_quietly,
     on_document, page_hidden, set_text, target_element, within, Timer,
 };
 use crate::hooks::content_changed;
@@ -125,6 +125,27 @@ fn season(key: &str, w: &SampleWorkspaceState) -> LiveSeason {
     })
 }
 
+/// The first projection seen for each game, shared with player cards.
+pub fn baselines() -> Map<String, Value> {
+    BASELINES.with_borrow(Clone::clone)
+}
+
+/// Keeps the first projections in a feed and saves them.
+pub fn freeze(feed: &Value) {
+    BASELINES.with_borrow_mut(|b| {
+        freeze_baselines(feed, b);
+        storage_set_json(BASELINES_KEY, b);
+    });
+}
+
+/// The slot a player fills in the visitor's current sample lineup.
+pub fn lineup_slot(id: &str) -> Option<String> {
+    let key = shell::app().borrow().sample_league.clone();
+    let view = season(&key, &workspace(&key)).view;
+    let at = view.lineup.iter().position(|p| p == id)?;
+    view.slots.get(at).cloned()
+}
+
 fn visible() -> bool {
     shell::is_sample() && shell::route().in_sample() && !page_hidden()
 }
@@ -139,6 +160,7 @@ pub fn mount(root: &Element) -> bool {
     put(&key, &w);
     let Some(page) = sample_page(shell::route(), &w, &season(&key, &w)) else { return false };
     root.set_inner_html(&page);
+    attr(root, "aria-busy", "false");
     content_changed();
     set_text("source-footer", "12-team PPR · From your screenshot · Week not stated · Browser-only lineup edits");
     update_live(false);
@@ -175,10 +197,7 @@ fn update_live(force: bool) {
         let feed = api_get_within("/api/football/public", 15_000).await.ok();
         match feed.filter(|f| f.at("games").is_array() && f.at("identities").is_array()) {
             Some(feed) => {
-                BASELINES.with_borrow_mut(|b| {
-                    freeze_baselines(&feed, b);
-                    storage_set_json(BASELINES_KEY, b);
-                });
+                freeze(&feed);
                 poll(PollEvent::Loaded(feed));
             }
             None => {

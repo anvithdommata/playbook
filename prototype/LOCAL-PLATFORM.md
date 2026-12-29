@@ -6,7 +6,7 @@ Register at `http://127.0.0.1:4173/#account` using email/password. No email is s
 For local test accounts only:
 
 ```powershell
-node scripts/manage-account.mjs verify-local your-test-email
+cargo run -p playbook-helper -- verify-local your-test-email
 ```
 
 Stop the app first: the embedded local database allows one process at a time.
@@ -14,7 +14,7 @@ Stop the app first: the embedded local database allows one process at a time.
 The owner email is stored in ignored `data/owner.json`. After the owner registers and is locally verified, the local operator can run:
 
 ```powershell
-node scripts/manage-account.mjs promote-admin owner-email
+cargo run -p playbook-helper -- promote-admin owner-email
 ```
 
 No account or password was created for the owner. Do not put a password in CLI arguments. Registration always creates USER. Promotion checks the owner allowlist; an email string alone never grants ADMIN through the API. Expiring hashed email tokens, password recovery and authenticator MFA are implemented behind server configuration; delivery, keys, lost-authenticator recovery, audit monitoring and security validation still need setup before production. Local verification refuses to run with NODE_ENV=production.
@@ -23,22 +23,22 @@ Authentication: asynchronous scrypt with unique salts, hashed opaque session tok
 
 ## Run and verify
 
-`npm start` runs loopback only. `npm run check` validates the browser logic. `npm run check:api` tests auth, roles, origin, membership, private bids, duplicate settlement and FAAB budgets with an isolated in-memory database. `node scripts/simulate-users.mjs 12` exercises concurrent local user journeys on loopback port 4318; creates no persistent test users.
+`npm start` (`cargo run -p playbook-server`) runs loopback only. `npm run check` runs the Rust tests, Clippy and the browser motion tests. Tests use in-memory or temporary databases and create no persistent users.
 
 ## Database
 
-The app speaks Postgres in two ways:
+The app has two storage engines behind one interface (`crates/playbook-db`):
 
-- **Local (default):** the same engine embedded in the app (PGlite), stored in `data/postgres`. Nothing to install. It updates its own schema.
+- **Local (default):** SQLite embedded in the app, stored in `data/playbook-rust.sqlite` (`DATABASE_PATH` changes it). Nothing to install. It updates its own schema.
 - **Server:** set `DATABASE_URL=postgres://...`. Run `npm run migrate` once per release before starting app servers; they refuse to start on an out-of-date schema. Production (`NODE_ENV=production`) requires this.
 
 Server settings: `PG_POOL_MAX` connections per app server (10; Docker and Kubernetes set 4), `PG_CONNECT_TIMEOUT_MS` (5000), `PG_STATEMENT_TIMEOUT_MS` (10000). Size the total for the database, not for the number of app servers: with four servers on a 2-CPU Postgres, 3 connections each beat 10.
 
-**Data from the old SQLite version:** on the first local start with an empty database, the app copies `data/playbook.sqlite` across, all or nothing. The old file is only read and stays where it is. For a server, run `npm run import:sqlite -- OLD_FILE` with `DATABASE_URL` set.
+**Data from older versions:** on the first local start with an empty database, the app copies `data/playbook.sqlite` across, all or nothing. The old file is only read and stays where it is. For a server, run `cargo run -p playbook-helper -- import-sqlite OLD_FILE` with `DATABASE_URL` set. A snapshot exported from the Node version's embedded Postgres (`data/postgres`) loads with `cargo run -p playbook-db --bin import-pglite -- SNAPSHOT.json NEW.sqlite`.
 
 **Backups:** See [embedded backups](LOCAL-LEAGUE-ENGINE.md) or [nightly Docker and local Kubernetes backups and disaster recovery](infra/README.md#postgres-backups-and-recovery). Keep a protected copy on another disk.
 
-Still on SQLite: the small live-feed request budget file, and the optional Yahoo collector, whose adapter in NFL Predictions reads the player list from the old `data/playbook.sqlite`.
+The optional Yahoo collector's adapter in NFL Predictions still reads the player list from the old `data/playbook.sqlite`. The collector (`scripts/collect-yahoo.mjs`) is still JavaScript; its helper files are in `scripts/yahoo/`.
 
 ## Shared NFL data
 
@@ -46,7 +46,7 @@ One import serves every league. The app checks once a minute for finished NFL we
 
 - **Results:** Sleeper's public weekly stats, saved once per week and version. A week is only taken when every game is final and its points agree with our scoring rules. Leagues use them automatically for weeks that kick off after the league's season was created. A manager's own import for a week always wins, and results are pinned when playoffs are seeded or a season is archived.
 - **Forecasts:** read from the model's exported folder (`FORECAST_DIR`), never recomputed here. The model version, issue time and range are shown with every number.
-- `npm run sync:nfl -- stats SEASON FROM [TO]` or `npm run sync:nfl -- forecast FOLDER` does the same by hand.
+- To import by hand: `cargo run -p playbook-helper -- sync-nfl stats SEASON FROM [TO]` or `sync-nfl forecast FOLDER`.
 - `AUTO_STATS=false` turns the automatic check off.
 
 ## Several servers
@@ -73,6 +73,6 @@ Assistant tests use fake providers and never make external model or CLI calls. P
 
 See [Assistant controls](ASSISTANT-CONTROLS.md) for the server-side system prompt and local CLI limits.
 
-Current integration: [Read-only assistant tools](ASSISTANT-TOOLS.md) supersedes the earlier partial-roster description. Native full rosters, saved starters, scoring, locks and matchup now connect to bounded LangChain tools; current news/game feeds remain pending. Comparisons and eligible single-swap previews use dated matching forecasts and deterministic decision cards.
+Current integration: [Read-only assistant tools](ASSISTANT-TOOLS.md) supersedes the earlier partial-roster description. Native full rosters, saved starters, scoring, locks and matchup connect to bounded, server-selected read-only tools; current news/game feeds remain pending. Comparisons and eligible single-swap previews use dated matching forecasts and deterministic decision cards.
 
-[LangSmith diagnostics](LANGSMITH-SETUP.md): the CLI OAuth account is connected. Optional explicit metadata-only tracing is enabled locally; automatic/full-payload tracing stays disabled. No raw questions, league data, credentials or answers are sent to LangSmith.
+[LangSmith diagnostics](LANGSMITH-SETUP.md): optional metadata-only tracing, off unless `PLAYBOOK_LANGSMITH_TRACING=true`. It signs in with `LANGSMITH_API_KEY`, or else the LangSmith CLI's saved sign-in. No raw questions, league data, credentials or answers are sent to LangSmith.

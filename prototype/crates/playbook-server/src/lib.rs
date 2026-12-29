@@ -13,4 +13,4 @@ pub mod security;
 pub mod server;
 pub mod worker;
 
-pub use routes::create_app;
+pub use routes::{create_app, create_app_with};

@@ -8,11 +8,10 @@ use axum::extract::{FromRequestParts, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use chrono::Utc;
-use playbook_core::state_machines::WsGatewayState;
+use playbook_core::state_machines::{RateLimitDecision, WsGatewayState};
 use reqwest::Url;
 
 use super::{empty, App, Outcome};
-use crate::rate_limit::RateLimitDecision;
 use crate::security::{accepts_origin, parse_session_cookie, sha256_hex};
 
 const MAX_CONNECTIONS: usize = 5000;

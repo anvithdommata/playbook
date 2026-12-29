@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::reply::{Compress, Reply};
 use super::{endpoint_not_found, Ctx, User};
-use crate::cache_feeds::{read_prediction_catalog, CatalogPlayerRow, FeedError};
+use crate::cache_feeds::{read_prediction_catalog, CatalogPlayerRow};
 use crate::js;
 use crate::league_service::ApiErr;
 
@@ -18,7 +18,7 @@ const PREVIEW_ACCOUNTS: [&str; 2] = ["user@local.playbook", "admin@local.playboo
 pub(super) async fn handle(ctx: &mut Ctx, key: &str, user: &User) -> Result<Reply, ApiErr> {
     let service = std::sync::Arc::clone(&ctx.app.service);
     let value = match key {
-        "GET /api/football" => ctx.app.feeds.get_football_feed().await.map_err(feed_failed)?,
+        "GET /api/football" => ctx.app.feeds.get_football_feed().await?,
         "GET /api/projections" => projections(ctx).await?,
         "GET /api/forecast" => return forecast(ctx).await,
         "GET /api/catalog" => service.get_catalog().await?,
@@ -91,11 +91,6 @@ async fn assistant(ctx: &mut Ctx, key: &str, user: &User) -> Result<Value, ApiEr
         }
         _ => Err(endpoint_not_found()),
     }
-}
-
-/// A feed that cannot be read is an unexpected failure on these routes, as it was before.
-fn feed_failed(error: FeedError) -> ApiErr {
-    ApiErr::internal(error.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +186,7 @@ pub(super) async fn trending(ctx: &Ctx) -> Result<Reply, ApiErr> {
 }
 
 pub(super) async fn public_football(ctx: &Ctx) -> Result<Reply, ApiErr> {
-    let mut feed = ctx.app.feeds.get_football_feed().await.map_err(feed_failed)?;
+    let mut feed = ctx.app.feeds.get_football_feed().await?;
     let identities: Vec<Value> = read_prediction_catalog(&ctx.app.db)
         .await?
         .iter()

@@ -3,6 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderMap;
+use playbook_core::state_machines::{RateLimitDecision, RateLimitScope};
 
 use crate::config::ServerConfig;
 use crate::metrics_log::AppMetrics;
@@ -25,31 +26,13 @@ if hit(KEYS[2]) > tonumber(ARGV[2]) then return 2 end
 return 0
 "#;
 
-/// Rate-limit enforcement scope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RateLimitScope {
-    Flood,
-    Auth,
-    Session,
-    Network,
-}
-
-impl RateLimitScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Flood => "flood",
-            Self::Auth => "auth",
-            Self::Session => "session",
-            Self::Network => "network",
-        }
+fn scope_name(scope: RateLimitScope) -> &'static str {
+    match scope {
+        RateLimitScope::Flood => "flood",
+        RateLimitScope::Auth => "auth",
+        RateLimitScope::Session => "session",
+        RateLimitScope::Network => "network",
     }
-}
-
-/// Decision returned by `RateLimiter::check`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RateLimitDecision {
-    Allowed,
-    Denied(RateLimitScope),
 }
 
 /// Normalizes a raw IP address string for rate-limit bucketing:
@@ -249,7 +232,7 @@ impl RateLimiter {
             (RateLimitScope::Session, Some(tok)) => sha256_hex(tok),
             _ => network_hash.clone(),
         };
-        let scoped_key = format!("pb:limit:{}:{}", scope.as_str(), id);
+        let scoped_key = format!("pb:limit:{}:{}", scope_name(scope), id);
         let flood_key = format!("pb:limit:flood:{network_hash}");
         let limit = if is_auth {
             self.auth_limit
@@ -309,7 +292,7 @@ impl RateLimiter {
 
     fn record_denied(&self, scope: RateLimitScope) {
         if let Some(m) = &self.metrics {
-            m.inc_rate_limited(scope.as_str());
+            m.inc_rate_limited(scope_name(scope));
         }
     }
 }

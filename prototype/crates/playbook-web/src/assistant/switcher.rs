@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::Element;
 
-use crate::api::{api_post, by_id};
+use crate::api::{id_of, api_post, by_id};
 use crate::saved::util::{each, esc, find, set_text, value_of, when, Json};
 
 use super::providers::*;
@@ -202,7 +202,7 @@ pub fn on_change(target: &Element) {
     let data = DRAWER.with_borrow(|p| p.data.clone());
     let value = value_of(target);
     let effort = data.s("active.effort");
-    match target.id().as_str() {
+    match id_of(target).as_str() {
         "asw-provider" => {
             let Some(id) = value.strip_prefix("cli:") else { return };
             let cli = clis(&data).iter().find(|c| c.s("id") == id).cloned().unwrap_or_default();

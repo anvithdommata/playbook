@@ -1542,6 +1542,7 @@ dependencies = [
  "hex",
  "playbook-core",
  "playbook-db",
+ "playbook-server",
  "regex",
  "serde_json",
  "sha2",

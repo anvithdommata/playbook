@@ -7,7 +7,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, Event, HtmlElement, KeyboardEvent, Window};
 
-pub use crate::api::by_id;
+pub use crate::api::{by_id, id_of};
 pub use crate::saved::util::{
     active_element, closest, data, emit, esc, find, find_all, fixed, focus, focus_quietly, hash, on_document,
     on_document_capture, page_all, page_hidden, set_disabled, set_hidden, set_text, set_value, target_element,

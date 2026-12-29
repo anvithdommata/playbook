@@ -15,7 +15,7 @@ use web_sys::{Element, Event, HtmlInputElement, HtmlSelectElement, KeyboardEvent
 
 use crate::assistant::{close_assistant_drawer,open_assistant_drawer};
 use crate::dom::{
-    active_element, after, animate, attr, by_id, class, closest, connected, contains, create, css_escape, data,
+    active_element, after, animate, attr, by_id, class, closest, connected, contains, create, css_escape, data, id_of,
     dialog_open, doc, emit, esc, find, find_all, fixed, focus, focus_quietly, frame, hash, initials, key_of, media,
     motion_off, on_document, on_document_capture, on_window, page_all, palette, pick, portrait_img, q, rect, root,
     same, set_hidden, set_text, style, target_element, text_of, unattr, unstyle, value_of, win, within,
@@ -487,7 +487,7 @@ pub fn render() {
     } else if page.drawn_here(sample) {
         players_page()
     } else {
-        r#"<section id="platform-page" aria-live="polite"><p class="pb-shimmer-wrap"><span class="pb-shimmer-text">Loading Playbook…</span></p></section>"#.into()
+        r#"<section id="platform-page" aria-live="polite" aria-busy="true"><p class="pb-shimmer-wrap"><span class="pb-shimmer-text">Loading Playbook…</span></p></section>"#.into()
     };
     if let Some(content) = by_id("content") {
         content.set_inner_html(&format!(r#"<div class="content-reveal">{body}</div>"#));
@@ -534,7 +534,7 @@ fn choose_sample_league(key: &str) {
 }
 
 fn close_drawer() {
-    if matches!(with(|s| s.overlay.clone()), OverlayState::DrawerAssistant { .. }) {
+    if with(|s| s.overlay) == OverlayState::DrawerAssistant {
         close_assistant_drawer(&app());
     }
 }
@@ -837,7 +837,7 @@ fn on_click(event: &Event) {
     } else if let Some(id) = get("watch") {
         toggle_watch(&id);
     } else if let Some(id) = get("detail") {
-        open_player_card(&app(),&id);
+        open_player_card(&id);
     } else if let Some(question) = get("ask").or_else(|| get("prompt")) {
         open_assistant_drawer(&app(), Some(&question));
     } else if el.has_attribute("data-close-drawer") {
@@ -845,7 +845,7 @@ fn on_click(event: &Event) {
     } else if el.has_attribute("data-close-modal") {
         close_modal(true);
     } else {
-        match el.id().as_str() {
+        match id_of(&el).as_str() {
             "assistant-trigger" => open_assistant_drawer(&app(), None),
             "reset-player-filters" => {
                 with(|s| s.player_filters.reset());
@@ -864,7 +864,7 @@ fn on_click(event: &Event) {
 
 fn on_input(event: &Event) {
     let Some(input) = event.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) else { return };
-    let id = input.id();
+    let id = id_of(&input);
     let value = input.value();
     if !with(|s| {
         match id.as_str() {
@@ -889,7 +889,7 @@ fn on_input(event: &Event) {
 fn on_change(event: &Event) {
     let Some(el) = target_element(event) else { return };
     let value = value_of(&el);
-    match el.id().as_str() {
+    match id_of(&el).as_str() {
         "workspace-source" => {
             use_sample(value == "sample");
             render();

@@ -4,10 +4,15 @@ import './home-signal';
 import './home-particles';
 import './workspace-motion';
 
-let charts: Promise<unknown> | null = null;
+// A failed load goes back to 'unloaded', so the next render with a chart slot tries again.
+let charts: 'unloaded' | 'loading' | 'loaded' = 'unloaded';
 function loadChartsWhenNeeded() {
-  if (charts || !document.querySelector('[data-bklit-chart]')) return;
-  charts = import('./charts').catch(error => { charts = null; console.warn('Chart bundle failed to load', error); });
+  if (charts !== 'unloaded' || !document.querySelector('[data-bklit-chart]')) return;
+  charts = 'loading';
+  import('./charts').then(
+    () => { charts = 'loaded'; },
+    error => { charts = 'unloaded'; console.warn('Chart bundle failed to load', error); }
+  );
 }
 document.addEventListener('gridiron:render', loadChartsWhenNeeded);
 document.addEventListener('gridiron:platform-mounted', loadChartsWhenNeeded);

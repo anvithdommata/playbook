@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, HtmlFormElement};
 
-use crate::api::{api_get, api_post, by_id, fetch_auth_me, query_selector, switch_dev_preview_role, ApiError, AuthMeResponse};
+use crate::api::{api_get, api_post, by_id, id_of, dev_switch_busy, fetch_auth_me, query_selector, switch_dev_preview_role, ApiError, AuthMeResponse};
 use crate::shell::{navigate, Route};
 use crate::state::{load_selected_league, save_selected_league, SharedState, WorkspaceMode};
 
@@ -44,18 +44,11 @@ impl Session {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RoleSwitch {
-    Idle,
-    Switching,
-}
-
 thread_local! {
     static SESSION: RefCell<Session> = const { RefCell::new(Session::SignedOut { email_delivery: false }) };
     static SELECTED: RefCell<String> = const { RefCell::new(String::new()) };
     /// Goes up with every render; an older render stops when it sees a newer one.
     static EPOCH: Cell<u32> = const { Cell::new(0) };
-    static ROLE_SWITCH: Cell<RoleSwitch> = const { Cell::new(RoleSwitch::Idle) };
     /// The role button that gets focus back after the page is redrawn.
     static FOCUS_ROLE: RefCell<String> = const { RefCell::new(String::new()) };
     /// Section to scroll to once the next page is ready.
@@ -408,8 +401,7 @@ fn show_chosen_league(state: &SharedState, session: &Session, rows: &[Value]) {
     }
     let name = rows.iter().find(|l| l.s("id") == chosen).map(|l| l.s("name")).filter(|n| !n.is_empty());
     let name = name.unwrap_or_else(|| "Saved leagues".into());
-    if let WorkspaceMode::Saved { selected_league, saved_league_name, .. } = &mut state.borrow_mut().workspace {
-        *selected_league = (!chosen.is_empty()).then_some(chosen);
+    if let WorkspaceMode::Saved { saved_league_name, .. } = &mut state.borrow_mut().workspace {
         saved_league_name.clone_from(&name);
         set_text("league-current", &name);
     }
@@ -457,7 +449,7 @@ pub fn on_nav_target(target: &Element) {
 }
 
 pub fn on_change(state: &SharedState, target: &Element) {
-    match target.id().as_str() {
+    match id_of(target).as_str() {
         "projection-source" => lab_draft::choose_source(&value_of(target)),
         "platform-league" | "saved-league-select" => SELECTED.set(value_of(target)),
         _ => return,
@@ -575,9 +567,12 @@ pub fn on_click(state: &SharedState, target: &Element) {
 async fn run_action(state: &SharedState, button: &Element) -> Result<(), ApiError> {
     let done = match data(button, "platform").as_str() {
         "retry" => String::new(),
-        "account" => return Ok(navigate(Route::Account)),
-        "leagues" => return Ok(navigate(Route::Leagues)),
-        "admin" => return Ok(navigate(Route::Admin)),
+        page @ ("account" | "leagues" | "admin") => {
+            if let Some(route) = Route::from_id(page) {
+                navigate(route);
+            }
+            return Ok(());
+        }
         action @ ("logout" | "logout-all") => {
             api_post(&format!("/auth/{action}"), &json!({})).await?;
             String::new()
@@ -617,7 +612,7 @@ async fn run_action(state: &SharedState, button: &Element) -> Result<(), ApiErro
 fn switch_role(button: Element) {
     let role = data(&button, "platform-dev-role");
     let is_current = SESSION.with_borrow(|s| s.user().s("role") == role);
-    if ROLE_SWITCH.get() == RoleSwitch::Switching || is_current {
+    if dev_switch_busy() || is_current {
         return;
     }
     let card = closest(&button, "[data-dev-account]");
@@ -635,12 +630,10 @@ fn switch_role(button: Element) {
         set_disabled(b, true);
     }
     say("Switching view…", false);
-    ROLE_SWITCH.set(RoleSwitch::Switching);
     FOCUS_ROLE.set(role.clone());
     spawn_local(async move {
         // Success announces the new session, which redraws this page.
         let result = switch_dev_preview_role(&role, "account-page").await;
-        ROLE_SWITCH.set(RoleSwitch::Idle);
         if let Err(e) = result {
             FOCUS_ROLE.take();
             for b in &buttons {

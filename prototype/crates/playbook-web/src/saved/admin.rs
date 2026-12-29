@@ -83,8 +83,8 @@ fn readiness_card(readiness: &Result<Value, ApiError>) -> String {
         Err(e) => {
             let ctx = &e.body;
             let slate = when(ctx.has("season") && ctx.has("week"), format!(
-                r#"<p class="source-note">Season {} ? Week {}{}</p>"#,ctx.e("season"),ctx.e("week"),
-                when(ctx.has("cutoff"),format!(" ? cutoff {}",time(ctx.at("cutoff"))))));
+                r#"<p class="source-note">Season {} · Week {}{}</p>"#,ctx.e("season"),ctx.e("week"),
+                when(ctx.has("cutoff"),format!(" · cutoff {}",time(ctx.at("cutoff"))))));
             let code = if e.code.is_empty() { "UNAVAILABLE" } else { &e.code };
             unavailable("model-readiness", "Model readiness", e, code, &slate)
         }

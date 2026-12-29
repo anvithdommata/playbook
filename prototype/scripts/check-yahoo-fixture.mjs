@@ -1,4 +1,4 @@
 ﻿import {chromium} from 'playwright-core';
-import {collectYahooPages} from '../backend/live-automation.mjs';
+import {collectYahooPages} from './yahoo/live-automation.mjs';
 const browser=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});try{const page=await browser.newPage();await page.route('https://football.fantasysports.yahoo.com/**',route=>route.fulfill({contentType:'text/html',body:'<table><thead><tr><th>Player</th><th>Points</th></tr></thead><tbody><tr><td><a href="/nfl/players/123">Fixture Player</a></td><td>7.5</td></tr></tbody></table>'}));const result=await collectYahooPages(page,'https://football.fantasysports.yahoo.com/f1/123/players?status=T&pos=O&stat1=S_W_8&count=0');if(result.rows[0]?.cells[1]!=='7.5'||!result.complete)throw Error('Fixture failed');console.log('PASS actual Chromium DOM fixture; no Yahoo network requests')}finally{await browser.close()}
 

@@ -4,17 +4,17 @@
 //! `assistant-cli-providers.mjs`, `assistant-helper.mjs`, `assistant-tools.mjs`,
 //! `assistant-tracing.mjs`, and `helper-router.mjs`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{Datelike, Utc};
 
 use playbook_core::assistant::{
     calculate_trade, comparison_card, find_players, parse_llm_reply, route_question,
-    single_swap_previews, AssistantPlayerRef, AssistantTask, QuestionScope,
+    AssistantPlayerRef, AssistantTask, QuestionScope,
     SnapshotPlayer, CLASSIFY_NOTE, PROMPT_VERSION, SCOPE_REFUSAL, SYSTEM_PROMPT,
 };
 use playbook_core::sample::eligible_for_slot;
@@ -22,39 +22,27 @@ use playbook_db::catalog::CatalogIndex;
 use playbook_db::{Db, DbError};
 use tokio_util::sync::CancellationToken;
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::cache_feeds::{CatalogPlayerRow, FeedsService};
+use crate::cache_feeds::{iso_ms, CatalogPlayerRow, FeedsService};
 use crate::config::ServerConfig;
+/// Offense points per unit, shown to the model with the league.
+const PPR_WEIGHTS: [(&str, f64); 10] = [
+    ("passYards", 0.04),
+    ("passTD", 4.0),
+    ("interceptions", -2.0),
+    ("rushYards", 0.1),
+    ("rushTD", 6.0),
+    ("receptions", 1.0),
+    ("receiveYards", 0.1),
+    ("receiveTD", 6.0),
+    ("fumblesLost", -2.0),
+    ("twoPoint", 2.0),
+];
 const MAX_PROPOSALS: usize = 3;
 const PROPOSAL_TTL_MS: i64 = 10 * 60_000;
-
-/// Explicit lifecycle phase for an assistant request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AssistantRequestPhase {
-    Validating,
-    Routing,
-    LocalShortCircuit,
-    GatheringContext,
-    ExecutingProvider,
-    PlanningActions,
-    Completed,
-    Failed,
-}
-
-/// Explicit lifecycle state for a secretary action proposal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActionProposalState {
-    Proposed,
-    Validated,
-    Rejected,
-    Expired,
-}
 
 /// Structured assistant service error mapped directly to HTTP status codes.
 #[derive(Debug, thiserror::Error)]
@@ -126,12 +114,16 @@ pub struct AssistantUser {
     pub role: String,
 }
 
+mod evidence;
+pub mod trace;
 mod helper_hub;
 mod providers;
 mod local_cli;
 
 pub use helper_hub::HelperHub;
 use providers::{Active, Choice, CliHealth, Provider, Prompt, PROVIDERS};
+use trace::{Outcome, Trace};
+use evidence::{bar_chart, forecast_rows, lineup_comparison, research_charts, short_name, summarize_research};
 use local_cli::LocalCli;
 
 struct BusyGuard {
@@ -157,7 +149,6 @@ pub struct AssistantService {
     cli_semaphore: Arc<Semaphore>,
     local: Arc<LocalCli>,
     helper: Option<Arc<HelperHub>>,
-    http: reqwest::Client,
 }
 
 impl AssistantService {
@@ -169,10 +160,6 @@ impl AssistantService {
         redis: Option<crate::redis_link::RedisLink>,
     ) -> Self {
         let helper = config.assistant_helper_enabled.then(|| HelperHub::start(db.clone(), redis, config.helper_providers.clone()));
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_millis(2500))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             db,
             catalog,
@@ -182,7 +169,6 @@ impl AssistantService {
             busy: Arc::new(StdMutex::new(HashSet::new())),
             local: Arc::default(),
             helper,
-            http,
         }
     }
 
@@ -322,7 +308,6 @@ impl AssistantService {
         payload: &Value,
         disconnected: &CancellationToken,
     ) -> Result<Value, AssistantError> {
-        let mut _phase = AssistantRequestPhase::Validating;
 
         let question_raw = payload
             .get("question")
@@ -389,11 +374,15 @@ impl AssistantService {
         let snapshot_archived = snapshot.get("archived").and_then(Value::as_bool) != Some(false);
         let snapshot_players = parse_snapshot_players(&snapshot);
 
-        if let Some(ids) = payload.get("playerIds") {
-            if !ids.as_array().is_some_and(|ids| ids.len()<=10 && ids.iter().all(|v|v.as_str().is_some_and(|id|crate::js::length(id)<=80))) {
-                return Err(AssistantError::bad_request("Invalid player selection"));
-            }
-        }
+        let chosen_ids: Option<Vec<String>> = match payload.get("playerIds") {
+            None => None,
+            Some(ids) => Some(
+                ids.as_array()
+                    .filter(|ids| ids.len() <= 10)
+                    .and_then(|ids| ids.iter().map(|v| v.as_str().filter(|id| crate::js::length(id) <= 80).map(str::to_string)).collect())
+                    .ok_or_else(|| AssistantError::bad_request("Invalid player selection"))?,
+            ),
+        };
         let req_week = match payload.get("week") {
             None => snapshot_week,
             Some(v) if v.is_number() || v.is_string() => crate::js::integer(v.as_f64().unwrap_or_else(|| crate::js::number_str(v.as_str().unwrap_or_default())),1,18).ok_or_else(||AssistantError::bad_request("Choose a week from 1 to 18"))?,
@@ -431,7 +420,6 @@ impl AssistantService {
             }
         }
 
-        _phase = AssistantRequestPhase::Routing;
         let explicit_task = payload.get("task").and_then(Value::as_str);
         let routed = route_question(question, explicit_task, &pool);
         let task = routed.task;
@@ -464,7 +452,6 @@ impl AssistantService {
 
         // Zero-token local short-circuits.
         if routed.scope == QuestionScope::Blocked {
-            _phase = AssistantRequestPhase::LocalShortCircuit;
             return Ok(make_local(
                 SCOPE_REFUSAL.to_string(),
                 "scope_refusal",
@@ -474,7 +461,6 @@ impl AssistantService {
         }
 
         if task == Some(AssistantTask::Help) {
-            _phase = AssistantRequestPhase::LocalShortCircuit;
             let caps = assistant_capabilities();
             let bullets = caps
                 .as_object()
@@ -493,7 +479,6 @@ impl AssistantService {
         }
 
         if task == Some(AssistantTask::TradeCalculator) {
-            _phase = AssistantRequestPhase::LocalShortCircuit;
             let give = extract_string_list(payload.get("give"));
             let receive = extract_string_list(payload.get("receive"));
             match calculate_trade(&give, &receive, source, &snapshot_players) {
@@ -506,7 +491,7 @@ impl AssistantService {
                     ));
                 }
                 Ok(res) => {
-                    let chart = build_bar_chart(
+                    let chart = bar_chart(
                         &[
                             ("You give".to_string(), Some(res.give_points), None),
                             ("You get".to_string(), Some(res.receive_points), None),
@@ -559,7 +544,6 @@ impl AssistantService {
         }
 
         if task == Some(AssistantTask::Trending) {
-            _phase = AssistantRequestPhase::LocalShortCircuit;
             match self.feeds.get_trending().await {
                 Ok(trends) => {
                     let stale_prefix = if trends.get("stale").and_then(Value::as_bool) == Some(true)
@@ -619,7 +603,6 @@ impl AssistantService {
                 Some(AssistantTask::Roster | AssistantTask::TradeIdeas | AssistantTask::Manage)
             )
         {
-            _phase = AssistantRequestPhase::LocalShortCircuit;
             let prefix = if task == Some(AssistantTask::Manage) {
                 "Pick one of your saved leagues in the assistant first, then I can prepare that change for you to confirm. "
             } else {
@@ -655,7 +638,6 @@ impl AssistantService {
             )
         })?;
 
-        _phase = AssistantRequestPhase::GatheringContext;
 
         // Gather deterministic tool results, decision card, and charts.
         let mut tool_results: Vec<Value> = Vec::new();
@@ -671,54 +653,37 @@ impl AssistantService {
             })
             .unwrap_or(true);
 
-        let rows: Vec<Value> = {
-            let named_ids: HashSet<&str> = routed.players.iter().map(|p| p.id.as_str()).collect();
-            let mut scored: Vec<(i32, f64, &SnapshotPlayer)> = snapshot_players
-                .iter()
-                .map(|p| {
-                    let m = if named_ids.contains(p.id.as_str()) { 5 } else { 0 };
-                    let v = p.value_for(source).unwrap_or(-999.0);
-                    (m, v, p)
-                })
-                .collect();
-            scored.sort_by(|a, b| {
-                b.0.cmp(&a.0)
-                    .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
-            });
-            scored
-                .into_iter()
-                .take(10)
-                .map(|(_, _, p)| {
-                    json!({
-                        "id": p.id,
-                        "name": p.name,
-                        "pos": p.pos,
-                        "team": p.team,
-                        "playbook": p.playbook,
-                        "sleeper": p.sleeper,
-                    })
-                })
-                .collect()
-        };
+        let provider_source = json!({
+            "provider": if source == "sleeper" { "Sleeper scoring approximation" } else { "Playbook" },
+            "season": snapshot_season,
+            "week": snapshot_week,
+            "issuedAt": snapshot_issued,
+            "archived": snapshot_archived,
+        });
+        let named_ids: HashSet<&str> = routed.players.iter().map(|p| p.id.as_str()).collect();
+        let rows = forecast_rows(&snapshot, &named_ids, question, source);
 
         if task != Some(AssistantTask::Unclear) {
             if let Some(ref ctx) = league_context {
                 tool_results.push(json!({ "name": "get_league_context", "result": ctx }));
             }
             if matches!(task, Some(AssistantTask::Compare | AssistantTask::Projections)) {
+                let lower = question.to_lowercase();
+                let asked: Vec<&SnapshotPlayer> = snapshot_players
+                    .iter()
+                    .filter(|p| chosen_ids.as_ref().is_some_and(|ids| ids.contains(&p.id)) || lower.contains(&p.name.to_lowercase()))
+                    .collect();
+                let asked = if asked.is_empty() { snapshot_players.iter().collect() } else { asked };
+                let players: Vec<Value> = asked
+                    .into_iter()
+                    .take(10)
+                    .map(|p| {
+                        json!({ "id": p.id, "name": p.name, "position": p.pos, "team": p.team, "points": p.value_for(source) })
+                    })
+                    .collect();
                 tool_results.push(json!({
                     "name": "get_player_projections",
-                    "result": {
-                        "source": {
-                            "provider": if source == "sleeper" { "Sleeper scoring approximation" } else { "Playbook" },
-                            "season": snapshot_season,
-                            "week": snapshot_week,
-                            "issuedAt": snapshot_issued,
-                            "archived": snapshot_archived,
-                        },
-                        "matchingLeagueWeek": matching_league_week,
-                        "players": rows,
-                    }
+                    "result": { "source": provider_source, "matchingLeagueWeek": matching_league_week, "players": players },
                 }));
             }
             if let (Some(ref lid), Some(_)) = (&league_id, &league_context) {
@@ -736,19 +701,20 @@ impl AssistantService {
             }
 
             if task == Some(AssistantTask::Compare) {
-                let explicit_ids = extract_string_list(payload.get("playerIds"));
-                let cmp_ids: Vec<String> = if explicit_ids.len() == 2 {
-                    explicit_ids
-                } else if routed.players.len() >= 2
-                    && routed
-                        .players
-                        .iter()
-                        .take(2)
-                        .all(|p| snapshot_players.iter().any(|s| s.id == p.id))
-                {
-                    routed.players.iter().take(2).map(|p| p.id.clone()).collect()
-                } else {
-                    Vec::new()
+                let in_forecast = |id: &str| snapshot_players.iter().any(|s| s.id == id);
+                let cmp_ids: Vec<String> = match &chosen_ids {
+                    Some(ids) if ids.len() != 2 || ids[0] == ids[1] => {
+                        return Err(AssistantError::bad_request("Choose two distinct covered players"));
+                    }
+                    Some(ids) => ids.clone(),
+                    None if routed.players.len() >= 2 && routed.players[..2].iter().all(|p| in_forecast(&p.id)) => {
+                        routed.players[..2].iter().map(|p| p.id.clone()).collect()
+                    }
+                    None => {
+                        let lower = question.to_lowercase();
+                        let named = snapshot_players.iter().filter(|p| lower.contains(&p.name.to_lowercase()));
+                        named.take(2).map(|p| p.id.clone()).collect()
+                    }
                 };
                 if let Some(card) = comparison_card(&cmp_ids, source, &snapshot_players) {
                     decision = Some(json!({
@@ -762,10 +728,12 @@ impl AssistantService {
                             "week": snapshot_week,
                             "issuedAt": snapshot_issued,
                             "archived": snapshot_archived,
-                            "matchingLeagueWeek": matching_league_week,
                         },
                         "followUp": card.follow_up,
                     }));
+                    if let (Some(card), Some(_)) = (decision.as_mut(), &league_context) {
+                        card["source"]["matchingLeagueWeek"] = json!(matching_league_week);
+                    }
                 }
             }
 
@@ -778,7 +746,7 @@ impl AssistantService {
                     .map(|p| (short_name(&p.name), p.playbook, p.sleeper))
                     .collect();
                 if !compared.is_empty() {
-                    chart = build_bar_chart(
+                    chart = bar_chart(
                         &compared,
                         "Saved weekly projections",
                         "Playbook projection",
@@ -795,83 +763,49 @@ impl AssistantService {
 
             if matches!(task, Some(AssistantTask::Roster | AssistantTask::Manage)) {
                 if let Some(ref ctx) = league_context {
-                    let roster_ids: Vec<String> = ctx["roster"]
+                    let comparison =
+                        lineup_comparison(ctx, matching_league_week, source, &provider_source, &snapshot_players);
+                    let best = comparison["swaps"]
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_string))
-                        .collect();
-                    let starter_ids: Vec<String> = ctx["lineup"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_string))
-                        .collect();
-                    let reserve_ids: Vec<String> = ctx["reserves"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_string))
-                        .collect();
-                    let starter_slots: Vec<String> = ctx["lineup"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|r| r.get("slot").and_then(Value::as_str).map(str::to_string))
-                        .collect();
-
-                    let swaps = if matching_league_week {
-                        single_swap_previews(
-                            &roster_ids,
-                            &starter_ids,
-                            &reserve_ids,
-                            &starter_slots,
-                            source,
-                            &snapshot_players,
-                        )
-                    } else {
-                        Vec::new()
+                        .find(|s| s["delta"].as_f64().is_some_and(|d| d > 0.0));
+                    let best_reason = match (best, comparison["reason"].as_str()) {
+                        (Some(s), _) => format!(
+                            "{} for {}: +{} saved points at {}. Ask me to make the swap and I’ll prepare it for you to confirm.",
+                            s["in"]["name"].as_str().unwrap_or_default(),
+                            s["out"]["name"].as_str().unwrap_or_default(),
+                            playbook_core::js::to_fixed(s["delta"].as_f64().unwrap_or_default(), 2),
+                            s["slot"].as_str().unwrap_or_default(),
+                        ),
+                        (None, Some(reason)) => reason.to_string(),
+                        (None, None) => "No positive covered single-player swap found.".to_string(),
                     };
-                    let swaps_json: Vec<Value> = swaps
-                        .iter()
-                        .map(|s| {
-                            json!({
-                                "slot": s.slot,
-                                "out": { "id": s.out_id, "name": s.out_name },
-                                "in": { "id": s.in_id, "name": s.in_name },
-                                "current": s.current,
-                                "proposed": s.proposed,
-                                "delta": s.delta,
+                    let starters = ctx["lineup"].as_array().map_or(&[][..], Vec::as_slice);
+                    if matching_league_week {
+                        let bars: Vec<_> = starters
+                            .iter()
+                            .map(|p| {
+                                let saved = snapshot_players.iter().find(|s| p["id"] == s.id.as_str());
+                                (short_name(p["name"].as_str().unwrap_or_default()), saved.and_then(|s| s.value_for(source)), None)
                             })
-                        })
-                        .collect();
-                    tool_results.push(json!({
-                        "name": "compare_eligible_lineups",
-                        "result": {
-                            "available": matching_league_week,
-                            "swaps": swaps_json,
-                            "lockState": ctx["lockState"],
-                            "note": "Hypothetical single swaps, not a global optimum. No current injury availability. No lineup changes submitted.",
-                        }
-                    }));
-                    let best_reason = swaps
-                        .iter()
-                        .find(|s| s.delta > 0.0)
-                        .map(|s| {
-                            format!(
-                                "{} for {}: +{:.2} saved points at {}. Ask me to make the swap and I’ll prepare it for you to confirm.",
-                                s.in_name, s.out_name, s.delta, s.slot
-                            )
-                        })
-                        .unwrap_or_else(|| "No positive covered single-player swap found.".to_string());
-                    let filled = starter_ids.len();
+                            .collect();
+                        let context = format!(
+                            "{} · saved week {snapshot_week}",
+                            provider_source["provider"].as_str().unwrap_or_default()
+                        );
+                        chart = bar_chart(&bars, "Your starters · saved projection", "Projection", "", &context);
+                    }
+                    tool_results.push(json!({ "name": "compare_eligible_lineups", "result": comparison }));
+                    let filled = starters.len();
+                    let rostered = ctx["roster"].as_array().map_or(0, Vec::len);
                     let total_slots = ctx["slots"].as_object().map(|m| m.len()).unwrap_or(0);
                     let empty = ctx["emptySlots"].as_array().map(|a| a.len()).unwrap_or(0);
                     decision = Some(json!({
                         "title": "Saved lineup review",
                         "summary": format!("{filled} of {total_slots} starting slots filled. {empty} empty."),
                         "metrics": [
-                            { "label": "Roster", "value": format!("{}/{}", roster_ids.len(), ctx["rosterLimit"].as_i64().unwrap_or(16)) },
+                            { "label": "Roster", "value": format!("{rostered}/{}", ctx["rosterLimit"].as_i64().unwrap_or(16)) },
                             { "label": "Lock", "value": ctx["lockState"] },
                             { "label": "FAAB", "value": ctx["faabRemaining"].to_string() },
                         ],
@@ -885,7 +819,7 @@ impl AssistantService {
                             "week": snapshot_week,
                             "issuedAt": snapshot_issued,
                             "archived": snapshot_archived,
-                            "rosterAsOf": Utc::now().to_rfc3339(),
+                            "rosterAsOf": iso_ms(Utc::now().timestamp_millis()),
                             "matchingLeagueWeek": matching_league_week,
                         },
                         "followUp": "Review saved lineup",
@@ -917,19 +851,9 @@ impl AssistantService {
             .await
             .unwrap_or_default();
             player_stats = packs;
-            if player_stats.len() >= 2 {
-                if let Some(c) = build_radar_chart(&player_stats[..player_stats.len().min(3)]) {
-                    charts.push(c);
-                }
-                if let Some(c) = build_weekly_line_chart(&player_stats[0], &player_stats[1]) {
-                    charts.push(c);
-                }
-                if let Some(c) = build_stats_bar_chart(&player_stats[0], &player_stats[1]) {
-                    charts.push(c);
-                }
-                if let Some(first) = charts.first() {
-                    chart = Some(first.clone());
-                }
+            charts = research_charts(&player_stats);
+            if let Some(first) = charts.first() {
+                chart = Some(first.clone());
             }
         }
 
@@ -939,7 +863,7 @@ impl AssistantService {
             chart.clone().into_iter().collect()
         };
 
-        let evidence_val = if task == Some(AssistantTask::Unclear) {
+        let mut evidence_val = if task == Some(AssistantTask::Unclear) {
             json!({
                 "task": task_str,
                 "note": CLASSIFY_NOTE,
@@ -976,6 +900,14 @@ impl AssistantService {
             })
         };
 
+        if task != Some(AssistantTask::Unclear) {
+            for key in ["status", "note"] {
+                if let Some(value) = snapshot.get(key) {
+                    evidence_val[key] = value.clone();
+                }
+            }
+        }
+
         let evidence = serde_json::to_string(&evidence_val).unwrap_or_else(|_| "{}".into());
         if crate::js::length(&evidence) > 24_000 {
             return Err(AssistantError::new(
@@ -997,23 +929,21 @@ impl AssistantService {
             .await?;
         let event_id = event_row.and_then(|r| r.get_opt_i64("id"));
 
-        // Optional metadata-only LangSmith trace (never includes prompt or answer text).
-        let trace_id = if self.config.langsmith_tracing {
-            self.emit_langsmith_start(
-                &active_provider,
-                &active_model,
-                &active_effort,
-                task_str,
-                question.len(),
-                evidence.len(),
-                league_context.is_some(),
-            )
-            .await
-        } else {
-            None
-        };
+        let trace = Trace::start(
+            self.config.langsmith.as_ref(),
+            trace::Details {
+                task: task_str,
+                provider: active_provider,
+                model: active_model,
+                effort: active_effort,
+                question_chars: crate::js::length(question),
+                evidence_chars: crate::js::length(&evidence),
+                has_league: league_context.is_some(),
+                tools: tool_results.iter().filter_map(|t| t["name"].as_str()).collect(),
+            },
+        )
+        .await;
 
-        _phase = AssistantRequestPhase::ExecutingProvider;
         let human = format!("Evidence JSON:\n{evidence}\n\nQuestion:\n{question}");
 
         let prompt = Prompt { system:SYSTEM_PROMPT, user:&human };
@@ -1024,13 +954,11 @@ impl AssistantService {
         let response = match call_res {
             Ok(r) => r,
             Err(err) => {
-                _phase = AssistantRequestPhase::Failed;
                 if let Some(id) = event_id {
                     let _ = self.db.execute("UPDATE assistant_token_events SET settled=1 WHERE id=?", &[id.into()]).await;
                 }
-                if let Some(tid) = trace_id {
-                    self.emit_langsmith_end(&tid, "error", Some(err.status), 0, 0, 0)
-                        .await;
+                if let Some(trace) = trace {
+                    trace.finish(Outcome::Failed(err.status)).await;
                 }
                 return Err(err);
             }
@@ -1070,16 +998,18 @@ impl AssistantService {
             .await;
 
         let parsed = parse_llm_reply(&response.text);
-        if let Some(tid) = trace_id {
-            self.emit_langsmith_end(
-                &tid,
-                "success",
-                Some(200),
-                response.input_tokens,
-                response.output_tokens,
-                parsed.answer.len(),
-            )
-            .await;
+        let empty = !parsed.off_topic && parsed.answer.is_empty() && parsed.clarify.is_none();
+        if let Some(trace) = trace {
+            let outcome = if empty {
+                Outcome::Failed(502)
+            } else {
+                Outcome::Answered {
+                    input_tokens: response.input_tokens,
+                    output_tokens: response.output_tokens,
+                    answer_chars: crate::js::length(&parsed.answer),
+                }
+            };
+            trace.finish(outcome).await;
         }
 
         let base = json!({
@@ -1097,7 +1027,6 @@ impl AssistantService {
         });
 
         if parsed.off_topic {
-            _phase = AssistantRequestPhase::Completed;
             let mut out = base;
             out["answer"] = Value::String(SCOPE_REFUSAL.to_string());
             out["mode"] = Value::String("scope_refusal".to_string());
@@ -1107,7 +1036,7 @@ impl AssistantService {
             return Ok(out);
         }
 
-        if parsed.answer.is_empty() && parsed.clarify.is_none() {
+        if empty {
             return Err(AssistantError::new(
                 502,
                 "UNAVAILABLE",
@@ -1115,7 +1044,6 @@ impl AssistantService {
             ));
         }
 
-        _phase = AssistantRequestPhase::PlanningActions;
         let raw_actions = if parsed.clarify.is_some() {
             Vec::new()
         } else {
@@ -1145,7 +1073,6 @@ impl AssistantService {
         }
         let final_text: String = parts.join("\n\n").chars().take(5000).collect();
 
-        _phase = AssistantRequestPhase::Completed;
         let mut out = base;
         out["answer"] = Value::String(final_text);
         out["clarify"] = parsed
@@ -1169,31 +1096,43 @@ impl AssistantService {
 
     async fn load_snapshot(&self, source: &str) -> Result<Value, AssistantError> {
         if source != "sleeper" {
-            if let Ok(Some(row)) = self
+            let newest = self
                 .db
                 .query_one(
-                    "SELECT season, week, issued, meta, players FROM forecasts ORDER BY season DESC, week DESC, issued DESC LIMIT 1",
+                    "SELECT season, week, issued, players FROM forecasts ORDER BY season DESC, week DESC, issued DESC LIMIT 1",
                     &[],
                 )
-                .await
-            {
-                let meta: Value = row
-                    .get_opt_str("meta")
-                    .and_then(|s| serde_json::from_str(s).ok())
-                    .unwrap_or_else(|| json!({}));
-                let players: Value = row
+                .await?;
+            if let Some(row) = newest {
+                let forecast: Value = row
                     .get_opt_str("players")
                     .and_then(|s| serde_json::from_str(s).ok())
-                    .unwrap_or_else(|| json!([]));
+                    .ok_or_else(|| AssistantError::unavailable("Projection snapshot invalid"))?;
+                let (season, week) = (row.get_opt_i64("season"), row.get_opt_i64("week"));
+                let issued = row.get_opt_i64("issued").and_then(iso_ms);
+                // The forecast holds points by catalog ID; names and teams come from the catalog.
+                let players: Vec<Value> = self
+                    .catalog
+                    .all()
+                    .into_iter()
+                    .filter(|p| !forecast[&p.id]["points"].is_null())
+                    .map(|p| {
+                        json!({
+                            "id": p.id, "name": p.name, "position": p.position, "team": p.team,
+                            "season": season, "week": week,
+                            "playbook": forecast[&p.id]["points"], "sleeper": null,
+                            "designation": forecast[&p.id]["injury"],
+                            "pointsBasis": "expected points if active", "sourceTime": issued,
+                        })
+                    })
+                    .collect();
                 return Ok(json!({
-                    "season": row.get_opt_i64("season").unwrap_or(2025),
-                    "week": row.get_opt_i64("week").unwrap_or(8),
-                    "issuedAt": DateTime::<Utc>::from_timestamp_millis(row.get_opt_i64("issued").unwrap_or(0))
-                        .map(|d| d.to_rfc3339())
-                        .unwrap_or_default(),
+                    "status": "model forecast",
+                    "issuedAt": issued,
+                    "season": season,
+                    "week": week,
                     "archived": false,
-                    "status": meta.get("status").cloned().unwrap_or(Value::Null),
-                    "note": meta.get("note").cloned().unwrap_or(Value::Null),
+                    "note": "Playbook model forecast. It assumes each player plays; missing values are unknown, not zero.",
                     "players": players,
                 }));
             }
@@ -1268,8 +1207,7 @@ impl AssistantService {
             )
             .await?;
 
-        let (starting_slots, reserve_slots, roster_limit) =
-            self.load_league_slots(league_id).await?;
+        let format = self.league_format(league_id).await?;
 
         let mut lineup = Vec::new();
         let mut reserves = Vec::new();
@@ -1278,9 +1216,9 @@ impl AssistantService {
             let slot = row.get_opt_str("slot").unwrap_or("");
             let mut p = resolve_player(pid);
             p["slot"] = Value::String(slot.to_string());
-            if starting_slots.contains_key(slot) {
+            if format["startingSlots"].get(slot).is_some() {
                 lineup.push(p);
-            } else if reserve_slots.contains_key(slot) {
+            } else if format["reserveSlots"].get(slot).is_some() {
                 reserves.push(p);
             }
         }
@@ -1316,10 +1254,11 @@ impl AssistantService {
             .iter()
             .filter_map(|p| p.get("slot").and_then(Value::as_str))
             .collect();
-        let empty_slots: Vec<String> = starting_slots
-            .keys()
+        let empty_slots: Vec<&String> = format["startingSlots"]
+            .as_object()
+            .into_iter()
+            .flat_map(|slots| slots.keys())
             .filter(|s| !filled_slots.contains(s.as_str()))
-            .cloned()
             .collect();
 
         Ok(json!({
@@ -1328,15 +1267,16 @@ impl AssistantService {
             "week": week,
             "season": season_row.as_ref().and_then(|r| r.get_opt_i64("year")),
             "archived": season_row.as_ref().and_then(|r| r.get_opt_i64("archived")).unwrap_or(0) != 0,
-            "scoring": { "format": "PPR" },
+            "scoring": { "format": "PPR", "weights": PPR_WEIGHTS.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>() },
             "faabRemaining": league.get_opt_i64("faab").unwrap_or(0),
-            "rosterLimit": roster_limit,
+            "rosterLimit": format["rosterLimit"],
             "roster": roster,
             "lineup": lineup,
             "reserves": reserves,
-            "slots": starting_slots,
+            "slots": format["startingSlots"],
+            "scoringConfig": format["scoringConfig"],
             "emptySlots": empty_slots,
-            "lockAt": lock_at.and_then(|ts| DateTime::<Utc>::from_timestamp_millis(ts).map(|d| d.to_rfc3339())),
+            "lockAt": lock_at.and_then(iso_ms),
             "lockState": lock_state,
             "matchup": matchup_row.map(|m| json!({
                 "home": label_of(m.get_opt_str("home").unwrap_or("")),
@@ -1349,22 +1289,15 @@ impl AssistantService {
         }))
     }
 
-    async fn load_league_slots(
-        &self,
-        league_id: &str,
-    ) -> Result<(BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<String>>, usize), AssistantError>
-    {
-        use playbook_core::scoring::{roster_slots, LeagueFormatConfig, DEFAULT_ROSTER_LIMIT};
-        let cfg = self.db.query_one("SELECT config FROM league_formats WHERE league=?", &[league_id.into()]).await?
-            .and_then(|r| serde_json::from_str::<LeagueFormatConfig>(r.get_opt_str("config")?).ok()).unwrap_or_default();
-        let mut starting = BTreeMap::new();
-        let mut reserves = BTreeMap::new();
-        for slot in roster_slots(&cfg) {
-            let map = if slot.is_reserve { &mut reserves } else { &mut starting };
-            map.insert(slot.name, slot.eligible.iter().map(ToString::to_string).collect());
-        }
-        let roster_limit = DEFAULT_ROSTER_LIMIT;
-        Ok((starting, reserves, roster_limit))
+    /// The league's slots, roster limit and scoring, in the shape the browser also gets.
+    async fn league_format(&self, league_id: &str) -> Result<Value, AssistantError> {
+        let config = self
+            .db
+            .query_one("SELECT config FROM league_formats WHERE league=?", &[league_id.into()])
+            .await?;
+        Ok(crate::league_service::format_payload(&crate::league_service::parse_format_config(
+            config.as_ref().and_then(|r| r.get_opt_str("config")),
+        )))
     }
 
     async fn available_players_for_league(&self, league_id: &str) -> Result<Value, AssistantError> {
@@ -1443,42 +1376,37 @@ impl AssistantService {
 
     async fn fetch_research_summaries(&self, players: &[AssistantPlayerRef]) -> Vec<Value> {
         let feed = self.feeds.get_football_feed().await.ok();
-        let season = feed
-            .as_ref()
-            .and_then(|f| f.get("season").and_then(Value::as_i64))
-            .unwrap_or(2025) as i32;
-        let week = feed
-            .as_ref()
-            .and_then(|f| f.get("week").and_then(Value::as_i64))
-            .unwrap_or(18)
-            .clamp(1, 18) as i32;
-
-        let catalog_rows: Vec<CatalogPlayerRow> = self
-            .catalog
-            .all()
-            .into_iter()
+        let positive = |key: &str| feed.as_ref().and_then(|f| f[key].as_i64()).filter(|n| *n > 0);
+        let season = positive("season").unwrap_or_else(|| Utc::now().year().into()) as i32;
+        let week = positive("week").unwrap_or(18).clamp(1, 18) as i32;
+        let catalog = self.catalog.all();
+        let catalog_rows: Vec<CatalogPlayerRow> = catalog
+            .iter()
             .map(|p| CatalogPlayerRow {
-                id: p.id,
-                name: p.name,
-                position: p.position,
-                team: p.team,
-                sleeper: p.sleeper,
-                espn: p.espn,
+                id: p.id.clone(),
+                name: p.name.clone(),
+                position: p.position.clone(),
+                team: p.team.clone(),
+                sleeper: p.sleeper.clone(),
+                espn: p.espn.clone(),
             })
             .collect();
+        // Forecasts use NFL (GSIS) IDs and research uses catalog IDs: match by ID, then GSIS ID,
+        // then a name only one player has.
+        let plain = |name: &str| name.trim().to_lowercase();
+        let resolve = |p: &AssistantPlayerRef| {
+            let mut same_name = catalog.iter().filter(|c| plain(&c.name) == plain(&p.name));
+            catalog
+                .iter()
+                .find(|c| c.id == p.id)
+                .or_else(|| catalog.iter().find(|c| c.gsis.as_deref() == Some(p.id.as_str())))
+                .or_else(|| same_name.next().filter(|_| same_name.next().is_none()))
+                .map(|c| c.id.clone())
+        };
 
         let mut out = Vec::new();
         for p in players {
-            let resolved_id = catalog_rows
-                .iter()
-                .find(|c| c.id == p.id)
-                .or_else(|| {
-                    catalog_rows
-                        .iter()
-                        .find(|c| c.name.eq_ignore_ascii_case(&p.name))
-                })
-                .map(|c| c.id.clone());
-            let Some(cid) = resolved_id else { continue };
+            let Some(cid) = resolve(p) else { continue };
             if let Ok(pack) = self
                 .feeds
                 .get_player_research(&cid, season, week, &catalog_rows)
@@ -1541,7 +1469,8 @@ impl AssistantService {
         let faab_remaining = ctx["faabRemaining"].as_i64().unwrap_or(0);
         let roster_size = ctx["rosterLimit"].as_u64().unwrap_or(16) as usize;
         let lock_state = ctx["lockState"].as_str().unwrap_or("not_configured");
-        let (slots, _, _) = self.load_league_slots(lid).await?;
+        let slots: BTreeMap<String, Vec<String>> =
+            serde_json::from_value(self.league_format(lid).await?["startingSlots"].take()).unwrap_or_default();
 
         let members: Vec<String> = self
             .db
@@ -1587,6 +1516,7 @@ impl AssistantService {
             .collect();
         let mut lineup_changes: Vec<String> = Vec::new();
 
+        let team_re = Regex::new(r"(?i)^team\s*(\d{1,2})$").unwrap();
         for action in actions
             .iter()
             .filter(|a| {
@@ -1777,7 +1707,6 @@ impl AssistantService {
                 }
                 "trade_offer" => {
                     let team_str = action.get("team").and_then(Value::as_str).unwrap_or("").trim();
-                    let team_re = Regex::new(r"(?i)^team\s*(\d{1,2})$").unwrap();
                     let recipient = team_re
                         .captures(team_str)
                         .and_then(|c| c.get(1)?.as_str().parse::<usize>().ok())
@@ -1910,118 +1839,12 @@ impl AssistantService {
             );
         }
 
-        let expires_at = DateTime::<Utc>::from_timestamp_millis(now_ms + PROPOSAL_TTL_MS)
-            .map(|d| d.to_rfc3339())
-            .unwrap_or_default();
+        let expires_at = iso_ms(now_ms + PROPOSAL_TTL_MS).unwrap_or_default();
         for p in &mut proposals {
             p["expiresAt"] = Value::String(expires_at.clone());
         }
 
         Ok((proposals, problems))
-    }
-
-    /// Optional metadata-only LangSmith tracing (never sends prompt or answer text).
-    async fn emit_langsmith_start(
-        &self,
-        provider: &str,
-        model: &str,
-        effort: &str,
-        task: Option<&str>,
-        question_chars: usize,
-        evidence_chars: usize,
-        has_league: bool,
-    ) -> Option<String> {
-        let api_key = std::env::var("LANGSMITH_API_KEY").ok().filter(|s| !s.is_empty())?;
-        let endpoint = std::env::var("LANGSMITH_ENDPOINT")
-            .unwrap_or_else(|_| "https://api.smith.langchain.com".to_string());
-        let project = std::env::var("PLAYBOOK_LANGSMITH_PROJECT")
-            .unwrap_or_else(|_| "Playbook Assistant".to_string());
-        let run_id = Uuid::new_v4().to_string();
-        let body = json!({
-            "id": run_id,
-            "name": "Playbook assistant",
-            "run_type": "chain",
-            "session_name": project,
-            "start_time": Utc::now().to_rfc3339(),
-            "inputs": {
-                "task": task,
-                "model": model,
-                "thinking": effort,
-                "promptVersion": PROMPT_VERSION,
-                "questionChars": question_chars,
-                "evidenceChars": evidence_chars,
-                "hasLeague": has_league,
-            },
-            "tags": ["playbook", "redacted"],
-            "extra": {
-                "metadata": {
-                    "mode": "cli",
-                    "provider": provider,
-                    "model": model,
-                    "thinking": effort,
-                    "promptVersion": PROMPT_VERSION,
-                    "privacy": "metadata-only",
-                }
-            }
-        });
-        let resp = self
-            .http
-            .post(format!("{endpoint}/runs"))
-            .header("x-api-key", api_key)
-            .json(&body)
-            .send()
-            .await;
-        match resp {
-            Ok(r) if r.status().is_success() => Some(run_id),
-            _ => {
-                tracing::warn!("assistant.trace_unavailable");
-                None
-            }
-        }
-    }
-
-    async fn emit_langsmith_end(
-        &self,
-        run_id: &str,
-        status: &str,
-        status_code: Option<u16>,
-        input_tokens: i64,
-        output_tokens: i64,
-        answer_chars: usize,
-    ) {
-        let Ok(api_key) = std::env::var("LANGSMITH_API_KEY") else { return };
-        if api_key.is_empty() {
-            return;
-        }
-        let endpoint = std::env::var("LANGSMITH_ENDPOINT")
-            .unwrap_or_else(|_| "https://api.smith.langchain.com".to_string());
-        let error = if status == "error" {
-            Some(format!("Assistant error ({})", status_code.unwrap_or(502)))
-        } else {
-            None
-        };
-        let body = json!({
-            "end_time": Utc::now().to_rfc3339(),
-            "outputs": {
-                "status": status,
-                "statusCode": status_code,
-                "inputTokens": input_tokens,
-                "outputTokens": output_tokens,
-                "answerChars": answer_chars,
-            },
-            "error": error,
-        });
-        if self
-            .http
-            .patch(format!("{endpoint}/runs/{run_id}"))
-            .header("x-api-key", api_key)
-            .json(&body)
-            .send()
-            .await
-            .is_err()
-        {
-            tracing::warn!("assistant.trace_unfinished");
-        }
     }
 }
 
@@ -2132,269 +1955,10 @@ fn resolve_slot(
         .map(|k| (*k).clone())
 }
 
-fn short_name(name: &str) -> String {
-    let stripped = name
-        .trim()
-        .trim_end_matches(" Jr.")
-        .trim_end_matches(" Jr")
-        .trim_end_matches(" Sr.")
-        .trim_end_matches(" Sr")
-        .trim_end_matches(" III")
-        .trim_end_matches(" II")
-        .trim_end_matches(" IV");
-    let parts: Vec<&str> = stripped.split_whitespace().collect();
-    if parts.len() > 1 {
-        parts[1..].join(" ")
-    } else {
-        parts.first().copied().unwrap_or("Player").to_string()
-    }
-}
-
-fn round1(v: f64) -> f64 {
-    (v * 10.0).round() / 10.0
-}
-
-fn build_bar_chart(
-    rows: &[(String, Option<f64>, Option<f64>)],
-    title: &str,
-    model_label: &str,
-    baseline_label: &str,
-    context: &str,
-) -> Option<Value> {
-    let single = baseline_label.is_empty();
-    let mut points = Vec::new();
-    let mut missing = Vec::new();
-    for (label, a, b) in rows {
-        match (a.filter(|v| v.is_finite()), b.filter(|v| v.is_finite())) {
-            (Some(av), _) if single => {
-                points.push(json!({ "label": label, "model": round1(av), "baseline": 0.0 }));
-            }
-            (Some(av), Some(bv)) => {
-                points.push(json!({ "label": label, "model": round1(av), "baseline": round1(bv) }));
-            }
-            _ => missing.push(Value::String(label.clone())),
-        }
-    }
-    if points.is_empty() {
-        return None;
-    }
-    Some(json!({
-        "type": "bars",
-        "title": title,
-        "points": points,
-        "labels": { "model": model_label, "baseline": baseline_label, "context": context },
-        "missing": missing,
-    }))
-}
-
-fn summarize_research(pack: &Value) -> Option<Value> {
-    let p = pack.get("player")?;
-    let history = pack.get("history").and_then(Value::as_array)?;
-    let games: Vec<&Value> = history
-        .iter()
-        .filter(|h| h.get("points").and_then(Value::as_f64).is_some_and(f64::is_finite))
-        .collect();
-    let g = games.len();
-    let ppr: Vec<f64> = games
-        .iter()
-        .filter_map(|h| h.get("points").and_then(Value::as_f64))
-        .collect();
-    let avg = if g > 0 {
-        Some(round1(ppr.iter().sum::<f64>() / g as f64))
-    } else {
-        None
-    };
-    let last3: Vec<f64> = ppr.iter().rev().take(3).copied().collect();
-    let last3_avg = if !last3.is_empty() {
-        Some(round1(last3.iter().sum::<f64>() / last3.len() as f64))
-    } else {
-        None
-    };
-    let weekly: Vec<Value> = games
-        .iter()
-        .map(|h| {
-            json!({
-                "week": h.get("week").cloned().unwrap_or(Value::Null),
-                "points": h.get("points").and_then(Value::as_f64).map(round1),
-            })
-        })
-        .collect();
-    Some(json!({
-        "name": p.get("name").cloned().unwrap_or(Value::Null),
-        "pos": p.get("pos").cloned().unwrap_or(Value::Null),
-        "team": p.get("team").cloned().unwrap_or(Value::Null),
-        "season": pack.get("season").cloned().unwrap_or(Value::Null),
-        "gamesWithStats": g,
-        "pprPerGame": avg,
-        "last3PprPerGame": last3_avg,
-        "bestGame": ppr.iter().copied().reduce(f64::max).map(round1),
-        "worstGame": ppr.iter().copied().reduce(f64::min).map(round1),
-        "positionRank": pack.pointer("/metrics/positionRank").cloned().unwrap_or(Value::Null),
-        "weekly": weekly,
-        "injury": p.get("injury").cloned().unwrap_or(Value::Null),
-        "bye": p.get("bye").cloned().unwrap_or(Value::Null),
-        "source": "Sleeper weekly stats via Playbook player research",
-        "asOf": pack.get("asOf").cloned().unwrap_or(Value::Null),
-    }))
-}
-
-fn build_radar_chart(list: &[Value]) -> Option<Value> {
-    let defs = [
-        ("pprPerGame", "PPR/gm"),
-        ("last3PprPerGame", "Last 3"),
-        ("bestGame", "Best"),
-        ("worstGame", "Floor"),
-    ];
-    let usable: Vec<(&str, &str)> = defs
-        .iter()
-        .copied()
-        .filter(|(k, _)| {
-            list.iter()
-                .all(|p| p.get(*k).and_then(Value::as_f64).is_some_and(f64::is_finite))
-        })
-        .filter(|(k, _)| {
-            list.iter()
-                .any(|p| p.get(*k).and_then(Value::as_f64).unwrap_or(0.0) > 0.0)
-        })
-        .collect();
-    if usable.len() < 3 {
-        return None;
-    }
-    let title = format!(
-        "{} · stat profile",
-        list.iter()
-            .map(|p| short_name(p.get("name").and_then(Value::as_str).unwrap_or("Player")))
-            .collect::<Vec<_>>()
-            .join(" vs ")
-    );
-    let metrics: Vec<Value> = usable
-        .iter()
-        .map(|(k, l)| json!({ "key": k, "label": l }))
-        .collect();
-    let maxes: HashMap<&str, f64> = usable
-        .iter()
-        .map(|(k, _)| {
-            let m = list
-                .iter()
-                .filter_map(|p| p.get(*k).and_then(Value::as_f64))
-                .fold(0.0_f64, f64::max);
-            (*k, m)
-        })
-        .collect();
-    let series: Vec<Value> = list
-        .iter()
-        .map(|p| {
-            let mut vals = Map::new();
-            let mut raw = Map::new();
-            for (k, _) in &usable {
-                let v = p.get(*k).and_then(Value::as_f64).unwrap_or(0.0);
-                let mx = *maxes.get(*k).unwrap_or(&0.0);
-                let scaled = if mx > 0.0 {
-                    ((v / mx) * 100.0).round() as i64
-                } else {
-                    0
-                };
-                vals.insert((*k).to_string(), Value::Number(scaled.into()));
-                raw.insert((*k).to_string(), Value::String(format!("{v}")));
-            }
-            json!({
-                "label": p.get("name").cloned().unwrap_or(Value::Null),
-                "values": vals,
-                "raw": raw,
-            })
-        })
-        .collect();
-    Some(json!({
-        "type": "radar",
-        "title": title,
-        "values": {
-            "metrics": metrics,
-            "series": series,
-            "context": "Each spoke is scaled to the best value shown (100 = best). Sleeper weekly stats, completed games only.",
-        },
-        "missing": [],
-    }))
-}
-
-fn build_weekly_line_chart(a: &Value, b: &Value) -> Option<Value> {
-    let mut bw: HashMap<i64, f64> = HashMap::new();
-    for w in b.get("weekly").and_then(Value::as_array)? {
-        if let (Some(wk), Some(pts)) = (
-            w.get("week").and_then(Value::as_i64),
-            w.get("points").and_then(Value::as_f64),
-        ) {
-            bw.insert(wk, pts);
-        }
-    }
-    let points: Vec<Value> = a
-        .get("weekly")
-        .and_then(Value::as_array)?
-        .iter()
-        .filter_map(|w| {
-            let wk = w.get("week")?.as_i64()?;
-            let ap = w.get("points")?.as_f64()?;
-            let bp = *bw.get(&wk)?;
-            Some(json!({
-                "label": format!("Wk {wk}"),
-                "model": ap,
-                "baseline": bp,
-            }))
-        })
-        .collect();
-    if points.len() < 2 {
-        return None;
-    }
-    Some(json!({
-        "type": "line",
-        "title": "PPR by week",
-        "points": points,
-        "labels": {
-            "model": a.get("name").cloned().unwrap_or(Value::Null),
-            "baseline": b.get("name").cloned().unwrap_or(Value::Null),
-            "context": "Full-PPR points per game, weeks both players played · Sleeper weekly stats",
-        },
-        "missing": [],
-    }))
-}
-
-fn build_stats_bar_chart(a: &Value, b: &Value) -> Option<Value> {
-    let rows = [
-        ("PPR/gm", "pprPerGame"),
-        ("Last 3", "last3PprPerGame"),
-        ("Best", "bestGame"),
-    ];
-    let mut points = Vec::new();
-    let mut missing = Vec::new();
-    for (label, k) in rows {
-        match (a.get(k).and_then(Value::as_f64), b.get(k).and_then(Value::as_f64)) {
-            (Some(av), Some(bv)) => points.push(json!({ "label": label, "model": av, "baseline": bv })),
-            _ => missing.push(Value::String(label.to_string())),
-        }
-    }
-    if points.is_empty() {
-        return None;
-    }
-    Some(json!({
-        "type": "bars",
-        "title": format!(
-            "{} vs {} · {} per game",
-            a.get("name").and_then(Value::as_str).unwrap_or("Player A"),
-            b.get("name").and_then(Value::as_str).unwrap_or("Player B"),
-            a.get("season").and_then(Value::as_i64).unwrap_or(2025),
-        ),
-        "points": points,
-        "labels": {
-            "model": a.get("name").cloned().unwrap_or(Value::Null),
-            "baseline": b.get("name").cloned().unwrap_or(Value::Null),
-            "context": "Per game unless noted · Last 3 = PPR per game over the last 3 games · Sleeper weekly stats, completed games only",
-        },
-        "missing": missing,
-    }))
-}
-
 #[cfg(test)]
 mod planner_tests {
     use super::*;
+    use std::collections::HashMap;
     use playbook_db::{DbTarget, MigrationsMode};
 
     #[tokio::test]

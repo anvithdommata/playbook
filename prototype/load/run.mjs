@@ -3,6 +3,7 @@
 // WEB=3 WORKERS=2 REDIS=1 NGINX=<nginx.conf> puts several app servers behind the load balancer (needs DB=postgres).
 // KILL=worker|web|redis stops that part hard, KILL_AT seconds after the waiver deadline or the test start; RESTART=1 brings it back 15 s later, HANG=1 freezes it instead.
 // The soak test runs PARTS x PART_MIN minutes of normal traffic and writes <label>-timeline.json.
+// Without DB=postgres it measures the old single-file SQLite version, which needs a pre-Rust Node image.
 // DB=postgres runs Postgres in its own container (DBCPUS, POOL) from the SEED volumes made by seed-postgres.mjs.
 import { spawnSync, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -30,6 +31,8 @@ if (PG) {
 }
 const pg = code => docker(['exec', 'pbload-db', 'psql', '-U', 'postgres', '-At', '-c', code]);
 const LEAD = 30000;
+// The Rust image has curl; the older Node images and the stub have only node.
+const HEALTH = `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4173/api/health || node -e "fetch('http://127.0.0.1:4173/api/health').then(r=>console.log(r.status))"`;
 // STUB=1 swaps the app for a do-nothing server, to prove the load tester itself can produce the traffic.
 const stub = process.env.STUB ? ['node', '-e', "const b='x'.repeat(20000);require('http').createServer((q,r)=>{q.resume();r.end(b)}).listen(4173)"] : [];
 // Sign-ins expire when idle, so an old seed would only measure refusals.
@@ -43,9 +46,9 @@ try {
   if (process.env.REDIS) docker(['run', '-d', '--name', 'pbload-redis', '--network', 'pbload', '--network-alias', 'redis', '--cpus', '1', '--memory', '256m', 'redis:8-alpine', 'redis-server', '--save', '', '--maxmemory', '200mb', '--maxmemory-policy', 'noeviction']);
   const extra = (process.env.LIMITS || '').split(' ').filter(Boolean).flatMap(e => ['-e', e]);
   for (const name of nodes) docker(['run', '-d', '--name', name, '--network', 'pbload', '--network-alias', WEB ? (name.includes('worker') ? 'worker' : 'web') : 'app', '--cpus', CPUS, '--memory', MEM, '-e', 'PUBLIC_ORIGIN=https://playbook.test', '-e', 'TRUST_PROXY=1', '-e', 'AUTO_STATS=false', ...extra,
-    ...WEB ? ['-e', 'ROLE=' + (name.includes('worker') ? 'worker' : 'web')] : [], ...process.env.REDIS ? ['-e', 'REDIS_URL=redis://redis:6379'] : [], ...PG ? ['-e', 'DATABASE_URL=' + DBURL, '-e', 'PG_POOL_MAX=' + POOL] : ['-v', 'pbload-run:/app/data'], IMAGE, ...stub]);
+    ...WEB ? ['-e', 'ROLE=' + (name.includes('worker') ? 'worker' : 'web')] : [], ...process.env.REDIS ? ['-e', 'REDIS_URL=redis://redis:6379'] : [], ...PG ? ['-e', 'DATABASE_URL=' + DBURL, '-e', 'PG_POOL_MAX=' + POOL] : ['-v', 'pbload-run:/app/data'], ...stub.length ? ['node:24-alpine', ...stub] : [IMAGE]]);
   for (const name of nodes) for (let i = 0; ; i++) {
-    if (docker(['exec', name, 'node', '-e', "fetch('http://127.0.0.1:4173/api/health').then(r=>console.log(r.status))"], true) === '200') break;
+    if (docker(['exec', name, 'sh', '-c', HEALTH], true) === '200') break;
     if (i > 40) throw Error('Server did not start: ' + docker(['logs', name], true));
   }
   // k6 plays the tunnel: it passes each simulated person's address in CF-Connecting-IP, so per-address limits stay real.

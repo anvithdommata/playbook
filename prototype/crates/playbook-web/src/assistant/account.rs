@@ -183,7 +183,7 @@ fn computers(data: &Value, busy: bool) -> String {
             format!(
                 r#"<div class="am-cli-card" role="status" style="overflow-wrap:anywhere">
    <p>In the Playbook prototype folder, run</p>
-   <code>node helper/playbook-helper.mjs {}</code>
+   <code>cargo run -p playbook-helper -- {}</code>
    <p>Enter <strong>{}</strong> when prompted. This code expires at {}. Keep it private.</p>
   </div>"#,
                 esc(&origin),

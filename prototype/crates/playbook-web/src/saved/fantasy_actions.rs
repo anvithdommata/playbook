@@ -11,9 +11,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, FormData, HtmlDialogElement, HtmlFormElement};
 
-use crate::api::{api_post, by_id, dispatch_custom_event, document, query_selector};
+use crate::api::{api_post, by_id, id_of, dispatch_custom_event, document, query_selector};
 use crate::player_card::open_player_card;
-use crate::state::SharedState;
 
 use super::fantasy::{change_view, context, identity, plan_move, redraw, redraw_players, set_watch, view, Context};
 use super::names::Names;
@@ -325,7 +324,7 @@ fn quick_lineup(ctx: &Context) {
 // --- Input ----------------------------------------------------------------
 
 pub fn on_input(target: &Element) -> bool {
-    if target.id() != "saved-player-search" {
+    if id_of(target) != "saved-player-search" {
         return false;
     }
     change_view(|v| v.query = value_of(target));
@@ -336,7 +335,7 @@ pub fn on_input(target: &Element) -> bool {
 pub fn on_change(target: &Element) -> bool {
     let Some(ctx) = context() else { return false };
     let value = value_of(target);
-    match target.id().as_str() {
+    match id_of(target).as_str() {
         "saved-match-metric" => change_view(|v| v.match_metric = value),
         "saved-stat-view" => change_view(|v| v.stat = value),
         "saved-team-select" => change_view(|v| v.team = value),
@@ -374,7 +373,7 @@ fn attribute(button: &Element, name: &str) -> Option<String> {
     button.get_attribute(&format!("data-native-{name}"))
 }
 
-pub fn on_click(state: &SharedState, target: &Element) -> bool {
+pub fn on_click(target: &Element) -> bool {
     if closest(target, "[data-nav=team]").is_some() {
         change_view(|v| v.team.clear());
     }
@@ -387,13 +386,13 @@ pub fn on_click(state: &SharedState, target: &Element) -> bool {
     if is_pending() {
         return true;
     }
-    if let Err(message) = click(state, &ctx, &button) {
+    if let Err(message) = click(&ctx, &button) {
         show_error(&message);
     }
     true
 }
 
-fn click(state: &SharedState, ctx: &Rc<Context>, button: &Element) -> Result<(), String> {
+fn click(ctx: &Rc<Context>, button: &Element) -> Result<(), String> {
     let get = |name: &str| attribute(button, name);
     if let Some(player) = get("watch") {
         toggle_watch(ctx, button.clone(), player);
@@ -448,7 +447,7 @@ fn click(state: &SharedState, ctx: &Rc<Context>, button: &Element) -> Result<(),
     } else if get("quick-lineup").is_some() {
         quick_lineup(ctx);
     } else if let Some(player) = get("info") {
-        open_player_card(state, &player);
+        open_player_card(&player);
     } else if let Some(slot) = get("destination") {
         if ctx.locked {
             return Err("This lineup is locked.".into());
@@ -493,7 +492,7 @@ fn click(state: &SharedState, ctx: &Rc<Context>, button: &Element) -> Result<(),
 /// The server compares this copy with its own to spot changes made elsewhere.
 fn expected_lineup(ctx: &Context) -> Vec<Value> {
     let mut rows = ctx.lineup().to_vec();
-    Names::new().sort_by(&mut rows, "player");
+    Names::default().sort_by(&mut rows, "player");
     rows
 }
 

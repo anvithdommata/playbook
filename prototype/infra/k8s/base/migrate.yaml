@@ -21,7 +21,7 @@ spec:
           envFrom:
             - secretRef: {name: connections}
             - configMapRef: {name: runtime}
-          command: [node, scripts/migrate.mjs]
+          command: [playbook-helper, migrate]
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

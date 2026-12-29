@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 pub use playbook_core::state_machines::ProcessRole;
 use thiserror::Error;
 
+use crate::assistant_service::trace::LangsmithSettings;
+
 /// Optional server-to-server email delivery bridge settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailDeliveryConfig {
@@ -63,7 +65,7 @@ pub struct ServerConfig {
     pub local_cli_providers_enabled: bool,
     /// `None` when the configured value is not a whole number from 1 to 32.
     pub cli_concurrent_limit: Option<usize>,
-    pub langsmith_tracing: bool,
+    pub langsmith: Option<LangsmithSettings>,
     pub dist_dir: PathBuf,
     pub data_dir: PathBuf,
 }
@@ -241,7 +243,16 @@ impl ServerConfig {
             None => Some(8),
             Some(raw) => raw.parse::<usize>().ok().filter(|n| (1..=32).contains(n)),
         };
-        let langsmith_tracing = get("PLAYBOOK_LANGSMITH_TRACING").as_deref() == Some("true");
+        let langsmith = (get("PLAYBOOK_LANGSMITH_TRACING").as_deref() == Some("true")).then(|| LangsmithSettings {
+            project: get("PLAYBOOK_LANGSMITH_PROJECT").unwrap_or_else(|| "Playbook Assistant".into()),
+            endpoint: get("LANGSMITH_ENDPOINT"),
+            api_key: get("LANGSMITH_API_KEY"),
+            workspace: get("LANGSMITH_WORKSPACE_ID"),
+            config_file: get("LANGSMITH_CONFIG_FILE").map(PathBuf::from).or_else(|| {
+                Some(PathBuf::from(get("HOME").or_else(|| get("USERPROFILE"))?).join(".langsmith/config.json"))
+            }),
+            profile: get("LANGSMITH_PROFILE"),
+        });
 
         let dist_dir = get("DIST_DIR")
             .map(PathBuf::from)
@@ -281,7 +292,7 @@ impl ServerConfig {
             assistant_helper_enabled,
             local_cli_providers_enabled,
             cli_concurrent_limit,
-            langsmith_tracing,
+            langsmith,
             dist_dir,
             data_dir,
         };

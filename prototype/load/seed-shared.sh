@@ -10,7 +10,7 @@ for s in season waivers draft; do
   docker run --rm --network none -v $FROM-$s:/a:ro -v $SEED-$s:/b postgres:18-alpine cp -a /a/. /b/
   docker run -d --name pbseed-db --network pbload --network-alias db -e POSTGRES_PASSWORD=load -v $SEED-$s:/var/lib/postgresql postgres:18-alpine >/dev/null
   until docker exec pbseed-db pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do sleep 0.5; done
-  docker run --rm --network pbload -e DATABASE_URL=postgres://postgres:load@db:5432/postgres $IMAGE node scripts/migrate.mjs
+  docker run --rm --network pbload -e DATABASE_URL=postgres://postgres:load@db:5432/postgres $IMAGE playbook-helper migrate
   docker exec -i pbseed-db psql -v ON_ERROR_STOP=1 -q -U postgres <<'SQL'
 BEGIN;
 INSERT INTO stat_imports SELECT 'nfl-'||left(md5(i.id),32),NULL,i.week,i.provider,i.as_of,i.version,'{"players":'||i.rows||',"dnp":[]}',i.created FROM stat_imports i JOIN active_stats a ON a.import_id=i.id WHERE a.league='l00100';

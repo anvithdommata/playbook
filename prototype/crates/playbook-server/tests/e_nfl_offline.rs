@@ -105,6 +105,10 @@ async fn verified_week_and_forecast() {
     let stats: Value = serde_json::from_str(r.get_str("rows").unwrap()).unwrap();
     assert_eq!(stats["dnp"], json!(["p200"]));
     assert_eq!(stats["players"].as_object().unwrap().len(), 200);
+    // The providers are asked again only after 15 minutes.
+    db.execute("DELETE FROM nfl_weeks", &[]).await.unwrap();
+    s.refresh_nfl_data().await.unwrap();
+    assert!(db.query_one("SELECT 1 FROM nfl_weeks", &[]).await.unwrap().is_none());
 }
 
 #[tokio::test]

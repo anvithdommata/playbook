@@ -100,6 +100,7 @@ async fn save_model_config(ctx: &mut Ctx, user: &User) -> Result<Reply, ApiErr> 
         .service
         .run_tx(None, |tx| {
             let (actor, version, config) = (user.id.clone(), version.clone(), config.clone());
+            let detail = json!({ "version": payload["version"] });
             async move {
                 let saved = tx
                     .query_one(
@@ -115,7 +116,6 @@ async fn save_model_config(ctx: &mut Ctx, user: &User) -> Result<Reply, ApiErr> 
                     &[actor.as_str().into(), version.as_str().into(), config.into(), now.into()],
                 )
                 .await?;
-                let detail = json!({ "version": version });
                 LeagueService::audit_tx(&tx, &actor, "model.config.draft", &detail, None).await?;
                 Ok(())
             }
