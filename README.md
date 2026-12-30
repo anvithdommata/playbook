@@ -11,7 +11,7 @@ with a Rust API, Postgres, and a Rust/WebAssembly front end.
   <img src="docs/screenshots/landing-light.png" alt="Playbook landing page with mobile My Team preview">
 </picture>
 
-> Companion project: **NFL Predictions** (private) — the machine-learning side that produces the
+> Companion project: **[NFL Predictions](https://github.com/anvithdommata/nfl-predictions)** (private) — the machine-learning side that produces the
 > projections this site displays. The two are kept separate on purpose: the website consumes model
 > outputs through a documented contract and never owns model logic.
 
